@@ -23,3 +23,16 @@ fn english_poe1() {
         }
     }
 }
+
+#[test]
+fn an_unidentified_unique_gets_its_choices() {
+    let names = GameData::load(Path::new("../../../renderer/public/data/ko")).unwrap();
+    let choices = names.uniques_of("Vaal Hatchet");
+    assert!(choices.iter().any(|unique| &*unique.ref_name == "Jack, the Axe"));
+    let text = "아이템 종류: 한손 도끼\n아이템 희귀도: 고유\n바알 손도끼\n--------\n아이템 레벨: 69\n--------\n미확인\n";
+    let mut item = parse(text, Poe1, &names).unwrap();
+    assert_eq!((item.unidentified, item.ref_name.as_str(), item.unique_base.as_deref()), (true, "Vaal Hatchet", None));
+    item.name_unique(choices.iter().find(|unique| &*unique.ref_name == "Jack, the Axe").unwrap());
+    assert_eq!((item.ref_name.as_str(), item.unique_base.as_deref()), ("Jack, the Axe", Some("Vaal Hatchet")));
+    assert!(names.uniques_of("No Such Base").is_empty());
+}

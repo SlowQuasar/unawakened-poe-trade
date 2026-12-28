@@ -119,6 +119,8 @@ pub struct Toggle {
 }
 
 pub struct Filters {
+    /// Its modifiers can be marked as dangerous.
+    pub map: bool,
     name: Option<String>,
     /// The base as the trade site calls it.
     base_query: Option<String>,
@@ -497,7 +499,8 @@ impl Filters {
         .chain(if equipment(kind) { equipment_rows(item, tick, range) } else { Vec::new() })
         .collect();
 
-        let named = unique && !item.unidentified;
+        // An unidentified one has a name only after the user picked it.
+        let named = unique && (!item.unidentified || item.unique_base.is_some());
         let base_type = Some(item.base_type.clone()).filter(|base| !base.is_empty());
         let base_query = match (english, named) {
             (false, _) => base_type.clone(),
@@ -522,6 +525,7 @@ impl Filters {
                 .then_some(Toggle { value: item.corrupted, enabled: !item.corrupted }),
             mirrored: (craftable && !unique && !item.corrupted && !item.mirrored).then_some(false),
             identified: (unique && item.unidentified).then_some(false),
+            map: kind == Kind::Map,
         }
     }
 
@@ -808,6 +812,17 @@ pub mod tests {
             println!("{file}: {:?} {:?} -> {}", query.name, query.base_type, found.total);
             std::thread::sleep(std::time::Duration::from_secs(5));
         }
+    }
+
+    #[test]
+    fn an_unidentified_unique_needs_a_pick() {
+        let mut item = sample(Game::Poe1, Rarity::Unique, "장갑");
+        item.unidentified = true;
+        assert_eq!(Filters::with(&item, vec![], 10.0, false).query().name, None);
+        item.unique_base = Some("Cast Mitts".into());
+        let filters = Filters::with(&item, vec![], 10.0, false);
+        assert_eq!(filters.query().name.as_deref(), Some("불안의 손길"));
+        assert!(filters.auto_search());
     }
 
     #[test]

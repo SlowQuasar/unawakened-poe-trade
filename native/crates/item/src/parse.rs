@@ -54,6 +54,14 @@ pub struct ParsedItem {
     pub equipment: Equipment,
 }
 impl ParsedItem {
+    /// Makes an unidentified unique the one the user recognised.
+    pub fn name_unique(&mut self, unique: &crate::Record) {
+        self.name = unique.name.to_string();
+        self.ref_name = unique.ref_name.to_string();
+        self.trade_disc = unique.trade_disc.as_deref().map(String::from);
+        self.unique_base = unique.unique_base().map(String::from);
+    }
+
     /// The trade site's category id, such as "accessory.belt".
     pub fn trade_category(&self) -> Option<&'static str> {
         crate::category::trade_id(self.game, self.category?)

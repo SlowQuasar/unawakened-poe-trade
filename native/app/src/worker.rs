@@ -4,10 +4,11 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use core_types::Game;
 use egui::Context;
-use item::{GameData, ParsedItem, StatData};
+use item::{GameData, ParsedItem, Rarity, StatData};
 use trade::{Client, Listing, Offer};
 
 use crate::filters::Filters;
@@ -42,7 +43,23 @@ pub struct View {
     pub search: Search,
     pub notice: Option<String>,
     pub settings_open: bool,
+    /// Uniques an unidentified one could be, by shown and English name.
+    pub candidates: Vec<(String, String)>,
+    pub rates: Option<Rates>,
 }
+
+/// How many of each currency buy one divine orb.
+pub struct Rates {
+    pub league: String,
+    pub values: Vec<(&'static str, f64)>,
+}
+
+/// poe.ninja updates about this often.
+const RATES_AGE: Duration = Duration::from_secs(31 * 60);
+const RATES_RETRY: Duration = Duration::from_secs(4 * 60);
+
+/// When each league was last asked for, and what came back.
+type RateCache = Arc<Mutex<HashMap<(Game, String), (Instant, Option<Vec<(&'static str, f64)>>)>>>;
 
 pub type Shared = Arc<Mutex<View>>;
 
@@ -53,6 +70,8 @@ pub enum Job {
     Search { exchange: bool },
     /// The language or the trade site was changed in the settings.
     Reload,
+    /// The user recognised an unidentified unique, given by its English name.
+    Identify(String),
 }
 
 struct Worker {
@@ -61,6 +80,7 @@ struct Worker {
     client: Client,
     /// The language and the site that `client` and the data belong to.
     source: (bool, bool),
+    rates: RateCache,
     data: Option<(Game, GameData, StatData)>,
     /// Exchange tags by item name, fetched when the first stackable item is checked.
     tags: Option<HashMap<Box<str>, Box<str>>>,
@@ -77,6 +97,7 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
                 ctx,
                 client: client(),
                 source: source(),
+                rates: RateCache::default(),
                 data: None,
                 tags: None,
                 jobs,
@@ -89,12 +110,14 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
                     Job::Platform(Event::Hidden) => worker.update(|view| {
                         view.item = None;
                         view.filters = None;
+                        view.candidates.clear();
                         view.search = Search::Idle;
                         view.settings_open = false;
                         view.revision += 1;
                     }),
                     Job::Search { exchange } => worker.search(exchange),
                     Job::Reload => worker.reload(),
+                    Job::Identify(name) => worker.identify(&name),
                 }
             }
         })
@@ -144,7 +167,7 @@ fn drop_stale(pending: &mut VecDeque<Job>) {
             Job::Platform(Event::PriceCheck { .. } | Event::Hidden) => {
                 !std::mem::replace(&mut later_item, true) && !later_game
             }
-            Job::Search { .. } => !std::mem::replace(&mut later_search, true),
+            Job::Search { .. } | Job::Identify(_) => !std::mem::replace(&mut later_search, true),
             Job::Reload => !std::mem::replace(&mut later_reload, true),
         };
         if keep {
@@ -153,7 +176,7 @@ fn drop_stale(pending: &mut VecDeque<Job>) {
     }
     // The button was pressed for the item that is about to be replaced.
     if later_item || later_game {
-        kept.retain(|job| !matches!(job, Job::Search { .. }));
+        kept.retain(|job| !matches!(job, Job::Search { .. } | Job::Identify(_)));
     }
     *pending = kept;
 }
@@ -281,6 +304,7 @@ impl Worker {
         if item::item_language(&text) != Some(settings::current().lang()) {
             self.update(|view| {
                 (view.item, view.filters, view.search) = (None, None, Search::Idle);
+                view.candidates.clear();
                 view.settings_open = false;
                 view.revision += 1;
                 view.notice = Some(
@@ -295,19 +319,28 @@ impl Worker {
             return;
         }
         let Some((_, data, stats)) = &self.data else { return };
-        let parsed = item::parse(&text, game, data).map(|item| {
-            let filters = Filters::new(&item, item::match_stats(&item, stats));
+        let mut candidates = Vec::new();
+        let parsed = item::parse(&text, game, data).map(|mut item| {
+            if item.rarity == Some(Rarity::Unique) && item.unidentified {
+                match data.uniques_of(&item.ref_name)[..] {
+                    [only] => item.name_unique(only),
+                    ref several => candidates = several.iter().map(|r| (r.name.to_string(), r.ref_name.to_string())).collect(),
+                }
+            }
+            // With several, the search waits until the user picks one.
+            let filters = candidates.is_empty().then(|| Filters::new(&item, item::match_stats(&item, stats)));
             (item, filters)
         });
-        let search = parsed.as_ref().is_ok_and(|(_, filters)| filters.auto_search());
+        let search = parsed.as_ref().is_ok_and(|(_, filters)| filters.as_ref().is_some_and(Filters::auto_search));
         self.update(|view| {
             view.revision += 1;
             view.settings_open = false;
             view.search = if search { Search::Running } else { Search::Idle };
+            view.candidates = candidates;
             match parsed {
                 Ok((item, filters)) => {
                     view.item = Some(item);
-                    view.filters = Some(filters);
+                    view.filters = filters;
                     view.notice = None;
                 }
                 Err(error) => {
@@ -318,8 +351,76 @@ impl Worker {
             }
         });
         platform::show_overlay();
+        self.refresh_rates();
         if search {
             self.search(true);
+        }
+    }
+
+    fn identify(&mut self, name: &str) {
+        let Some((_, data, stats)) = &self.data else { return };
+        let mut search = false;
+        self.update(|view| {
+            let Some(item) = &mut view.item else { return };
+            let Some(unique) = data.uniques_of(&item.ref_name).into_iter().find(|unique| &*unique.ref_name == name) else {
+                return;
+            };
+            item.name_unique(unique);
+            let filters = Filters::new(item, item::match_stats(item, stats));
+            search = filters.auto_search();
+            view.filters = Some(filters);
+            view.candidates.clear();
+            view.search = if search { Search::Running } else { Search::Idle };
+            view.revision += 1;
+        });
+        if search {
+            self.search(true);
+        }
+    }
+
+    /// Shows what a divine orb is worth. On its own thread, so a slow site never delays a price check.
+    fn refresh_rates(&self) {
+        let (game, league) = {
+            let view = self.view.lock().unwrap();
+            let (Some(game), Some(league)) = (view.game, view.league.clone()) else { return };
+            (game, league)
+        };
+        // Private leagues have no rates, and their names are nobody else's business.
+        if league.contains("(PL") {
+            return;
+        }
+        let key = (game, league.clone());
+        let fetch = {
+            let mut cache = self.rates.lock().unwrap();
+            let fresh = cache.get(&key).is_some_and(|(asked, values)| {
+                asked.elapsed() < if values.is_some() { RATES_AGE } else { RATES_RETRY }
+            });
+            if !fresh {
+                // Old values stay until the new ones arrive.
+                let old = cache.remove(&key).and_then(|(_, values)| values);
+                cache.insert(key.clone(), (Instant::now(), old));
+            }
+            !fresh
+        };
+        let (view, ctx, cache) = (self.view.clone(), self.ctx.clone(), self.rates.clone());
+        let show = move || {
+            let Some(values) = cache.lock().unwrap().get(&key).and_then(|(_, values)| values.clone()) else { return };
+            let mut view = view.lock().unwrap();
+            if view.game == Some(key.0) {
+                view.rates = Some(Rates { league: key.1.clone(), values });
+                ctx.request_repaint();
+            }
+        };
+        show();
+        if fetch {
+            let cache = self.rates.clone();
+            std::thread::spawn(move || match trade::divine_rates(game, &league) {
+                Ok(values) => {
+                    cache.lock().unwrap().insert((game, league), (Instant::now(), Some(values)));
+                    show();
+                }
+                Err(error) => eprintln!("no currency rates: {error:?}"),
+            });
         }
     }
 
@@ -358,6 +459,8 @@ impl Worker {
             return;
         }
         self.update(|view| view.search = Search::Running);
+        // The league may be another one than at the last price check.
+        self.refresh_rates();
 
         let tag = query.base_type.as_ref().filter(|_| exchange && stackable).and_then(|name| self.tag(game, name));
         if let Some(tag) = tag {

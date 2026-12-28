@@ -2,8 +2,9 @@
 //! Everything here runs on one thread with a message loop; other threads talk to it by posting messages.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use core_types::Game;
 use windows::Win32::Foundation::*;
@@ -16,7 +17,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PWSTR, w};
 
-use crate::settings::{self, Hotkey, t};
+use crate::settings::{self, COMMANDS, Hotkey, t};
 
 pub const OVERLAY_WIDTH: i32 = 460;
 
@@ -34,11 +35,16 @@ const WM_SHOW_OVERLAY: u32 = WM_APP + 2;
 const WM_HIDE_OVERLAY: u32 = WM_APP + 3;
 const WM_FOCUS_OVERLAY: u32 = WM_APP + 4;
 
-const HK_PRICE: i32 = 1;
-const HK_TOGGLE: i32 = 2;
-const HK_CLOSE: i32 = 3;
+/// The ids up to here are positions in `Settings::hotkeys`.
+const HK_CLOSE: i32 = 60;
+const HK_PRICE: i32 = 0;
+const HK_TOGGLE: i32 = 1;
+const HK_COMMANDS: i32 = 2;
+/// Faster commands make the game disconnect with "too many actions".
+const COMMAND_PAUSE: Duration = Duration::from_millis(300);
 
 const WM_RESIZE_OVERLAY: u32 = WM_APP + 5;
+const WM_HOTKEYS: u32 = WM_APP + 6;
 
 const MENU_AUTO: usize = 1;
 const MENU_POE1: usize = 2;
@@ -51,7 +57,7 @@ static CONTROL: AtomicIsize = AtomicIsize::new(0);
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 static SETTINGS_WANTED: AtomicBool = AtomicBool::new(false);
 /// One bit per hotkey that another program already owns.
-static TAKEN: AtomicU32 = AtomicU32::new(0);
+static TAKEN: AtomicU64 = AtomicU64::new(0);
 
 struct State {
     events: Sender<Event>,
@@ -61,6 +67,7 @@ struct State {
     active: Option<(Game, HWND)>,
     game_window: Option<HWND>,
     cursor_at_press: POINT,
+    last_command: Option<Instant>,
 }
 
 thread_local! {
@@ -92,10 +99,14 @@ pub fn take_settings_request() -> bool {
     SETTINGS_WANTED.swap(false, Ordering::AcqRel)
 }
 
-/// Whether another program owned the price and the toggle key when the game was last in front.
-pub fn taken_hotkeys() -> [bool; 2] {
-    let taken = TAKEN.load(Ordering::Acquire);
-    [HK_PRICE, HK_TOGGLE].map(|id| taken & 1 << id != 0)
+/// Whether another program owned this position of `Settings::hotkeys` when the game was last in front.
+pub fn hotkey_taken(position: usize) -> bool {
+    TAKEN.load(Ordering::Acquire) & 1 << position != 0
+}
+
+/// Uses the hotkeys from the settings. Must follow every change, because a removed command shifts the others.
+pub fn reload_hotkeys() {
+    post(WM_HOTKEYS);
 }
 
 fn post(message: u32) {
@@ -140,6 +151,7 @@ unsafe fn run(events: Sender<Event>) {
             active: None,
             game_window: None,
             cursor_at_press: POINT::default(),
+            last_command: None,
         }));
 
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -272,26 +284,25 @@ unsafe fn register_hotkeys(on: bool) {
     unsafe {
         let Some(control) = hwnd(&CONTROL) else { return };
         if on {
-            let settings = settings::current();
             let mut taken = 0;
-            for (id, Hotkey { ctrl, shift, alt, key }) in
-                [(HK_PRICE, settings.price_key), (HK_TOGGLE, settings.toggle_key)]
-            {
+            for (id, hotkey) in settings::with(|settings| settings.hotkeys()).into_iter().enumerate() {
+                let Some(Hotkey { ctrl, shift, alt, key }) = hotkey else { continue };
                 let mut modifiers = MOD_NOREPEAT;
                 for (on, flag) in [(ctrl, MOD_CONTROL), (shift, MOD_SHIFT), (alt, MOD_ALT)] {
                     if on {
                         modifiers |= flag;
                     }
                 }
-                if RegisterHotKey(Some(control), id, modifiers, key.into()).is_err() {
+                if RegisterHotKey(Some(control), id as i32, modifiers, key.into()).is_err() {
                     eprintln!("hotkey {id} is already used by another program");
                     taken |= 1 << id;
                 }
             }
             TAKEN.store(taken, Ordering::Release);
         } else {
-            let _ = UnregisterHotKey(Some(control), HK_PRICE);
-            let _ = UnregisterHotKey(Some(control), HK_TOGGLE);
+            for id in 0..HK_COMMANDS + COMMANDS as i32 {
+                let _ = UnregisterHotKey(Some(control), id);
+            }
         }
     }
 }
@@ -410,6 +421,13 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     set_visible(state, true);
                 }
             }),
+            WM_HOTKEYS => {
+                TAKEN.store(0, Ordering::Release);
+                register_hotkeys(false);
+                if STATE.with_borrow(|s| s.as_ref().is_some_and(|state| state.active.is_some())) {
+                    register_hotkeys(true);
+                }
+            }
             WM_HIDE_OVERLAY => close_overlay(),
             WM_FOCUS_OVERLAY if overlay_visible() => take_focus(),
             WM_TRAY if matches!(lparam.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP) => tray_menu(window),
@@ -446,6 +464,21 @@ unsafe fn open_overlay() {
     }
 }
 
+fn run_command(position: usize) {
+    let ready = STATE.with_borrow_mut(|s| {
+        let Some(state) = s else { return false };
+        let ready = state.active.is_some() && state.last_command.is_none_or(|last| last.elapsed() > COMMAND_PAUSE);
+        if ready {
+            state.last_command = Some(Instant::now());
+        }
+        ready
+    });
+    let command = settings::with(|settings| settings.commands.get(position).cloned());
+    if let (true, Some(command), Some(control)) = (ready, command, hwnd(&CONTROL)) {
+        crate::chat::run(&command.text, command.send, command.key.unwrap_or_default().key, control);
+    }
+}
+
 unsafe fn on_hotkey(id: i32) {
     unsafe {
         match id {
@@ -463,6 +496,7 @@ unsafe fn on_hotkey(id: i32) {
                 }
                 open_overlay();
             }
+            id if id >= HK_COMMANDS => run_command((id - HK_COMMANDS) as usize),
             _ => {}
         }
     }

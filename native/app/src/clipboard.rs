@@ -7,7 +7,7 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-const CF_UNICODETEXT: u32 = 13;
+pub const CF_UNICODETEXT: u32 = 13;
 const TIMEOUT: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(8);
 
@@ -17,13 +17,7 @@ pub fn copy_item() -> Option<String> {
     let ctrl_held = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
 
     // The game must not see the rest of the hotkey as still held.
-    let mut held = vec![key(VIRTUAL_KEY(crate::settings::current().price_key.key), true)];
-    for modifier in [VK_SHIFT, VK_MENU] {
-        if unsafe { GetAsyncKeyState(modifier.0 as i32) } < 0 {
-            held.push(key(modifier, true));
-        }
-    }
-    send(&held);
+    release(crate::settings::current().price_key.key, &[VK_SHIFT, VK_MENU]);
     if ctrl_held {
         send(&[key(VK_C, false), key(VK_C, true)]);
     } else {
@@ -52,9 +46,24 @@ pub fn copy_item() -> Option<String> {
     None
 }
 
-fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+/// Lets go of a hotkey that the user may still hold, so the game does not see it.
+pub fn release(hotkey: u16, modifiers: &[VIRTUAL_KEY]) {
+    let mut held = vec![key(VIRTUAL_KEY(hotkey), true)];
+    for modifier in modifiers {
+        if unsafe { GetAsyncKeyState(modifier.0 as i32) } < 0 {
+            held.push(key(*modifier, true));
+        }
+    }
+    send(&held);
+}
+
+pub fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16;
     let mut flags = KEYEVENTF_SCANCODE;
+    // Without this they are the keys of the number pad.
+    if matches!(vk, VK_HOME | VK_DELETE | VK_UP | VK_INSERT | VK_END | VK_PRIOR | VK_NEXT) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
     if up {
         flags |= KEYEVENTF_KEYUP;
     }
@@ -66,7 +75,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     }
 }
 
-fn send(inputs: &[INPUT]) {
+pub fn send(inputs: &[INPUT]) {
     unsafe {
         SendInput(inputs, size_of::<INPUT>() as i32);
     }

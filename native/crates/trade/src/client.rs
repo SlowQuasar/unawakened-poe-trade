@@ -244,7 +244,7 @@ impl From<Row> for Listing {
 struct Results<T> {
     result: Vec<T>,
 }
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
     const SET: percent_encoding::AsciiSet = NON_ALPHANUMERIC
         .remove(b'-')
@@ -305,6 +305,18 @@ pub struct Client {
     limits: &'static Limits,
     cache: Mutex<VecDeque<Entry>>,
 }
+pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
+    let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+        .tls_config(tls)
+        .build()
+        .into()
+}
+
 impl Client {
     pub fn new(host: &str, lang: Lang) -> Result<Self, Error> {
         static KO: LazyLock<Limits> = LazyLock::new(Limits::default);
@@ -314,9 +326,7 @@ impl Client {
             GLOBAL => (GLOBAL, &*EN),
             _ => return Err(Error::Parse("unsupported trade host".into())),
         };
-        let agent=ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).http_status_as_error(false).max_redirects(0)
- .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
- .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build()).build().into();
+        let agent = agent(Duration::from_secs(15));
         Ok(Self {
             host,
             lang,

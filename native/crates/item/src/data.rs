@@ -122,6 +122,17 @@ impl GameData {
             .iter()
             .take_while(move |r| r.name.as_ref() == name)
     }
+    /// Every unique with this base, given by its English name.
+    pub fn uniques_of(&self, base_ref: &str) -> Vec<&Record> {
+        let mut found: Vec<&Record> = Vec::new();
+        for record in self.records.iter().filter(|r| r.unique_base() == Some(base_ref) && &*r.namespace == "UNIQUE") {
+            // Variants of one unique are listed separately.
+            if !found.iter().any(|known| known.ref_name == record.ref_name) {
+                found.push(record);
+            }
+        }
+        found
+    }
     pub(crate) fn key(&self, k: &str) -> Option<&str> {
         self.strings
             .iter()

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::RwLock;
+use std::sync::{LazyLock, RwLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use core_types::{Game, Lang};
@@ -103,6 +103,70 @@ impl<'de> Deserialize<'de> for Hotkey {
     }
 }
 
+/// More would not fit the hotkey ids.
+pub const COMMANDS: usize = 30;
+
+/// A line for the chat, such as "/hideout" or "@last ty".
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Command {
+    pub text: String,
+    #[serde(deserialize_with = "usable_key")]
+    pub key: Option<Hotkey>,
+    /// Off: the text waits in the chat for the user to finish it.
+    pub send: bool,
+}
+
+impl Command {
+    fn new(text: &str, key: &str) -> Self {
+        Self { text: text.into(), key: key.parse().ok(), send: true }
+    }
+}
+
+/// A key that cannot be used must not cost the user all other settings.
+fn usable_key<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Hotkey>, D::Error> {
+    Ok(Option::<String>::deserialize(from)?.and_then(|text| text.parse().ok()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mark {
+    Danger,
+    Warning,
+    Good,
+}
+
+impl Mark {
+    /// Clicking goes through all of them and back to none.
+    pub fn next(mark: Option<Self>) -> Option<Self> {
+        match mark {
+            None => Some(Self::Danger),
+            Some(Self::Danger) => Some(Self::Warning),
+            Some(Self::Warning) => Some(Self::Good),
+            Some(Self::Good) => None,
+        }
+    }
+}
+
+/// The text of a modifier without its numbers, so every roll has the same mark.
+pub fn mark_key(text: &str) -> String {
+    let mut key = String::new();
+    let mut number = false;
+    for c in text.chars() {
+        let part = c.is_ascii_digit() || c == '#' || number && c == '.';
+        if part && !number {
+            if key.ends_with(['+', '-']) {
+                key.pop();
+            }
+            key.push('#');
+        } else if !part {
+            key.push(c);
+        }
+        number = part;
+    }
+    key
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -115,12 +179,15 @@ pub struct Settings {
     pub range: u32,
     /// Size of the window in percent.
     pub zoom: u32,
+    pub commands: Vec<Command>,
+    /// How dangerous the user finds a map modifier, by `mark_key`.
+    pub map_marks: BTreeMap<String, Mark>,
     /// The league picked last, by site and game.
     pub leagues: BTreeMap<String, String>,
 }
 
 impl Settings {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             english: false,
             global_site: false,
@@ -128,6 +195,8 @@ impl Settings {
             toggle_key: Hotkey { ctrl: false, shift: true, alt: false, key: 0x20 },
             range: 10,
             zoom: 100,
+            commands: vec![Command::new("/hideout", "F5"), Command::new("/exit", "F9")],
+            map_marks: BTreeMap::new(),
             leagues: BTreeMap::new(),
         }
     }
@@ -152,10 +221,26 @@ impl Settings {
     fn repaired(mut self) -> Self {
         self.range = self.range.clamp(*RANGES.start(), *RANGES.end());
         self.zoom = self.zoom.clamp(*ZOOMS.start(), *ZOOMS.end());
+        self.commands.truncate(COMMANDS);
         if self.price_key == self.toggle_key {
             (self.price_key, self.toggle_key) = (Self::new().price_key, Self::new().toggle_key);
         }
+        // One key can only do one thing.
+        let mut used = vec![self.price_key, self.toggle_key];
+        for command in &mut self.commands {
+            match command.key {
+                Some(key) if used.contains(&key) => command.key = None,
+                Some(key) => used.push(key),
+                None => {}
+            }
+        }
         self
+    }
+
+    /// Every hotkey in the order the platform numbers them: price, toggle, then the commands.
+    pub fn hotkeys(&self) -> Vec<Option<Hotkey>> {
+        let own = [Some(self.price_key), Some(self.toggle_key)];
+        own.into_iter().chain(self.commands.iter().map(|command| command.key)).collect()
     }
 }
 
@@ -181,7 +266,35 @@ fn from_electron(text: &str) -> Option<Settings> {
     if let Some(league) = old["leagueId"].as_str() {
         new.leagues.insert(new.league_key(Game::Poe1), league.into());
     }
-    let price = old["widgets"].as_array()?.iter().find(|widget| widget["wmType"] == "price-check")?;
+    if let Some(commands) = old["commands"].as_array() {
+        new.commands = commands
+            .iter()
+            .filter_map(|command| {
+                Some(Command {
+                    text: command["text"].as_str()?.into(),
+                    key: command["hotkey"].as_str().and_then(|key| key.parse().ok()),
+                    send: command["send"] != false,
+                })
+            })
+            .collect();
+    }
+    let widgets = old["widgets"].as_array()?;
+    if let Some(maps) = widgets.iter().find(|widget| widget["wmType"] == "item-check").map(|widget| &widget["maps"]) {
+        // It has three sets of marks, written as three letters; the one in use counts.
+        let profile = maps["profile"].as_u64().unwrap_or(1).saturating_sub(1) as usize;
+        for stat in maps["selectedStats"].as_array().into_iter().flatten() {
+            let mark = match stat["decision"].as_str().and_then(|marks| marks.as_bytes().get(profile)) {
+                Some(b'd') => Mark::Danger,
+                Some(b'w') => Mark::Warning,
+                Some(b'g') => Mark::Good,
+                _ => continue,
+            };
+            if let Some(text) = stat["matcher"].as_str() {
+                new.map_marks.insert(mark_key(text), mark);
+            }
+        }
+    }
+    let price = widgets.iter().find(|widget| widget["wmType"] == "price-check")?;
     if let (Some(hold), Some(key)) = (price["hotkeyHold"].as_str(), price["hotkey"].as_str())
         && let Ok(key) = format!("{hold} + {key}").parse()
     {
@@ -193,12 +306,17 @@ fn from_electron(text: &str) -> Option<Settings> {
     Some(new.repaired())
 }
 
-static CURRENT: RwLock<Settings> = RwLock::new(Settings::new());
+static CURRENT: LazyLock<RwLock<Settings>> = LazyLock::new(RwLock::default);
 /// Read for every label, so it is kept apart from the lock.
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 
 pub fn current() -> Settings {
     CURRENT.read().unwrap().clone()
+}
+
+/// Looks at the settings without copying them.
+pub fn with<R>(look: impl FnOnce(&Settings) -> R) -> R {
+    look(&CURRENT.read().unwrap())
 }
 
 /// The text in the language of the user.
@@ -280,12 +398,25 @@ mod tests {
     #[test]
     fn takes_over_the_old_settings() {
         let old = r#"{"language":"ko","useIntlSite":true,"overlayKey":"Alt + F2","fontSize":22,"leagueId":"Covens",
-            "widgets":[{"wmType":"menu"},{"wmType":"price-check","hotkey":"E","hotkeyHold":"Alt","searchStatRange":0}]}"#;
+            "commands":[{"text":"/hideout","hotkey":"F5","send":true},{"text":"@last ty","hotkey":null,"send":false},{"text":"/a","hotkey":"F5"}],
+            "widgets":[{"wmType":"menu"},{"wmType":"item-check","maps":{"profile":2,"selectedStats":[
+                {"matcher":"플레이어의 방어도 #% 감폭","decision":"dw-"},{"matcher":"지역에 고유 보스 2마리 등장","decision":"-s-"}]}},{"wmType":"price-check","hotkey":"E","hotkeyHold":"Alt","searchStatRange":0}]}"#;
         let new = from_electron(old).unwrap();
         assert_eq!((new.english, new.global_site, new.range, new.zoom), (false, true, 0, 140));
         assert_eq!((new.price_key.to_string(), new.toggle_key.to_string()), ("Alt + E".into(), "Alt + F2".into()));
         assert_eq!(new.leagues["global PoE1"], "Covens");
+        let commands: Vec<_> = new.commands.iter().map(|c| (c.text.as_str(), c.key.is_some(), c.send)).collect();
+        assert_eq!(commands, [("/hideout", true, true), ("@last ty", false, false), ("/a", false, true)]);
+        assert_eq!(new.map_marks, BTreeMap::from([(mark_key("플레이어의 방어도 30% 감폭"), Mark::Warning)]));
         assert!(from_electron("{}").is_none());
+    }
+
+    #[test]
+    fn marks_ignore_the_roll() {
+        assert_eq!(mark_key("Players have -12% to all maximum Resistances"), "Players have #% to all maximum Resistances");
+        assert_eq!(mark_key("+0.5 to 10 x-ray."), "# to # x-ray.");
+        assert_eq!(mark_key("피해 +#%"), mark_key("피해 25%"));
+        assert_eq!(mark_key(""), "");
     }
 
     #[test]
@@ -299,8 +430,8 @@ mod tests {
 
         let file = folder.join("native-settings.json");
         // Settings from an older or newer version, and values out of range.
-        std::fs::write(&file, r#"{"zoom":9999,"future":1}"#).unwrap();
-        assert_eq!(read(&folder), Settings { zoom: 200, ..Settings::new() });
+        std::fs::write(&file, r#"{"zoom":9999,"future":1,"commands":[{"text":"/a","key":"Banana"}]}"#).unwrap();
+        assert_eq!(read(&folder), Settings { zoom: 200, commands: vec![Command { text: "/a".into(), ..Default::default() }], ..Settings::new() });
         std::fs::write(&file, "nonsense").unwrap();
         assert_eq!(read(&folder), Settings::new());
         assert!(folder.join("native-settings.broken.json").exists());

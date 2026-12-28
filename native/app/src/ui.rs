@@ -8,9 +8,9 @@ use trade::{Listing, Offer};
 use crate::filters::{Filters, PropertyRow, StatRow};
 use crate::font::bold;
 use crate::platform;
-use crate::settings::{self, t};
+use crate::settings::{self, Mark, mark_key, t};
 use crate::settings_ui::Screen;
-use crate::worker::{Job, Search, Shared, View};
+use crate::worker::{Job, Rates, Search, Shared, View};
 
 pub const PANEL: Color32 = Color32::from_rgb(23, 22, 20);
 const BAR: Color32 = Color32::from_rgb(33, 31, 27);
@@ -19,15 +19,18 @@ const INPUT: Color32 = Color32::from_rgb(14, 13, 12);
 const LINE: Color32 = Color32::from_rgb(53, 49, 42);
 const BORDER: Color32 = Color32::from_rgb(74, 67, 56);
 const TEXT: Color32 = Color32::from_rgb(243, 238, 229);
-const MUTED: Color32 = Color32::from_rgb(160, 151, 135);
+pub const MUTED: Color32 = Color32::from_rgb(160, 151, 135);
 const FAINT: Color32 = Color32::from_rgb(106, 97, 82);
 pub const GOLD: Color32 = Color32::from_rgb(201, 164, 92);
 pub const ERROR: Color32 = Color32::from_rgb(240, 130, 115);
 const INSTANT: Color32 = Color32::from_rgb(127, 196, 138);
+const UNIQUE: Color32 = Color32::from_rgb(224, 138, 78);
 const SIDE: i8 = 14;
 const FOOTER: f32 = 32.0;
 const NUMBER_WIDTH: f32 = 52.0;
 const BADGE_WIDTH: f32 = 24.0;
+const MARK_WIDTH: f32 = 44.0;
+const WARNING: Color32 = Color32::from_rgb(232, 184, 74);
 
 pub struct Overlay {
     view: Shared,
@@ -199,7 +202,7 @@ pub fn title(ui: &mut Ui, text: &str) {
     ui.label(muted(text).small());
 }
 
-fn close_button(ui: &mut Ui) -> bool {
+pub fn close_button(ui: &mut Ui) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
     let stroke = Stroke::new(1.5, if response.hovered() { TEXT } else { MUTED });
     let cross = rect.shrink(8.0);
@@ -238,7 +241,7 @@ fn header(ui: &mut Ui, view: &mut View, picked: &mut Option<String>) {
 
 fn item_block(ui: &mut Ui, item: &ParsedItem) {
     let color = match item.rarity {
-        Some(Rarity::Unique) => Color32::from_rgb(224, 138, 78),
+        Some(Rarity::Unique) => UNIQUE,
         Some(Rarity::Rare) => Color32::from_rgb(241, 226, 122),
         Some(Rarity::Magic) => Color32::from_rgb(150, 168, 250),
         Some(Rarity::Gem) => Color32::from_rgb(76, 190, 182),
@@ -265,15 +268,15 @@ fn item_block(ui: &mut Ui, item: &ParsedItem) {
 }
 
 /// A checkbox whose whole label can be clicked. Ticked rows stand out.
-fn check(ui: &mut Ui, enabled: &mut bool, usable: bool, text: String) {
+fn check(ui: &mut Ui, enabled: &mut bool, usable: bool, text: String, tint: Option<Color32>) {
     const BOX: f32 = 15.0;
     const GAP: f32 = 8.0;
     let width = ui.available_width();
-    let color = match (*enabled, usable) {
+    let color = tint.unwrap_or(match (*enabled, usable) {
         (true, _) => TEXT,
         (false, true) => MUTED,
         (false, false) => FAINT,
-    };
+    });
     let galley = ui.painter().layout(text, FontId::proportional(14.0), color, width - BOX - GAP);
     let size = vec2(width, galley.size().y.max(24.0));
     let sense = if usable { Sense::click() } else { Sense::hover() };
@@ -300,13 +303,76 @@ fn check(ui: &mut Ui, enabled: &mut bool, usable: bool, text: String) {
 fn property_row(ui: &mut Ui, fields: &mut Fields, index: usize, row: &mut PropertyRow) {
     let numbers = Some((&mut row.min, &mut row.max, row.value));
     let id = Id::unique(("property", index));
-    filter_row(ui, fields, id, row.property.text(row.value), None, &mut row.enabled, true, numbers);
+    filter_row(ui, fields, id, row.property.text(row.value), Badge::Tier(None), &mut row.enabled, true, numbers);
 }
 
-fn stat_row(ui: &mut Ui, fields: &mut Fields, id: Id, row: &mut StatRow) {
+fn mark_style(mark: Mark) -> (Color32, &'static str) {
+    match mark {
+        Mark::Danger => (ERROR, t("위험", "danger")),
+        Mark::Warning => (WARNING, t("주의", "caution")),
+        Mark::Good => (INSTANT, t("좋음", "good")),
+    }
+}
+
+/// Shows how the user rated a map modifier; a click changes it.
+fn mark_button(ui: &mut Ui, key: &str, mark: Option<Mark>) {
+    let (color, text) = mark.map_or((FAINT, t("표시", "mark")), mark_style);
+    let (rect, response) = ui.allocate_exact_size(vec2(MARK_WIDTH, 20.0), Sense::click());
+    let edge = if response.hovered() { GOLD } else { color };
+    ui.painter().rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(12.0), color);
+    if response.clicked() {
+        settings::change(|settings| match Mark::next(mark) {
+            Some(mark) => _ = settings.map_marks.insert(key.into(), mark),
+            None => _ = settings.map_marks.remove(key),
+        });
+    }
+}
+
+/// The verdict on a map, before any price: what the user marked before.
+fn map_summary(ui: &mut Ui, filters: &Filters) {
+    let marks: Vec<Mark> = settings::with(|settings| {
+        filters.stats.iter().filter_map(|row| settings.map_marks.get(&mark_key(&row.line.text)).copied()).collect()
+    });
+    if marks.is_empty() {
+        let hint = t("표시한 옵션 없음 · 옵션 옆 버튼으로 위험을 표시하세요", "No marked modifiers · mark them with the buttons below");
+        ui.label(muted(hint).small());
+        return;
+    }
+    ui.horizontal(|ui| {
+        for mark in [Mark::Danger, Mark::Warning, Mark::Good] {
+            let count = marks.iter().filter(|other| **other == mark).count();
+            if count > 0 {
+                let (color, text) = mark_style(mark);
+                ui.label(RichText::new(format!("{text} {count}")).font(bold(16.0)).color(color));
+                ui.add_space(6.0);
+            }
+        }
+    });
+}
+
+/// Returns the English name of the unique that was clicked.
+fn unique_picker(ui: &mut Ui, candidates: &[(String, String)]) -> Option<String> {
+    let mut picked = None;
+    section(ui, PANEL, |ui| {
+        title(ui, t("미확인 고유 아이템입니다. 어떤 아이템인가요?", "Unidentified unique. Which one is it?"));
+        egui::ScrollArea::vertical().id_salt("uniques").auto_shrink([false, true]).show(ui, |ui| {
+            for (name, ref_name) in candidates {
+                let text = RichText::new(name).color(UNIQUE);
+                if ui.add_sized([ui.available_width() - 8.0, 32.0], egui::Button::new(text)).clicked() {
+                    picked = Some(ref_name.clone());
+                }
+            }
+        });
+    });
+    picked
+}
+
+fn stat_row(ui: &mut Ui, fields: &mut Fields, id: Id, row: &mut StatRow, map: bool) {
     let searchable = row.searchable();
     let numbers = row.value().filter(|_| searchable).map(|value| (&mut row.min, &mut row.max, value));
-    filter_row(ui, fields, id, row.line.text.clone(), row.line.tier, &mut row.enabled, searchable, numbers);
+    let badge = if map { Badge::Mark(mark_key(&row.line.text)) } else { Badge::Tier(row.line.tier) };
+    filter_row(ui, fields, id, row.line.text.clone(), badge, &mut row.enabled, searchable, numbers);
 }
 
 fn filter_rows(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
@@ -317,7 +383,7 @@ fn filter_rows(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
                 property_row(ui, fields, index, row);
             }
             for (index, row) in filters.totals.iter_mut().enumerate() {
-                stat_row(ui, fields, Id::unique(("total", index)), row);
+                stat_row(ui, fields, Id::unique(("total", index)), row, false);
             }
         });
     }
@@ -325,7 +391,7 @@ fn filter_rows(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
         section(ui, PANEL, |ui| {
             title(ui, t("옵션", "Modifiers"));
             for (index, row) in filters.stats.iter_mut().enumerate() {
-                stat_row(ui, fields, Id::unique(("stat", index)), row);
+                stat_row(ui, fields, Id::unique(("stat", index)), row, filters.map);
             }
         });
     }
@@ -342,17 +408,23 @@ fn filter_rows(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
             if filters.base_optional()
                 && let Some(base) = &filters.base_type
             {
-                check(ui, &mut filters.base_enabled, true, format!("{}: {base}", t("같은 베이스만", "Only this base")));
+                check(ui, &mut filters.base_enabled, true, format!("{}: {base}", t("같은 베이스만", "Only this base")), None);
             }
             for (index, row) in filters.properties.iter_mut().enumerate().filter(|(_, row)| !row.main) {
                 property_row(ui, fields, index, row);
             }
             if let Some(corrupted) = &mut filters.corrupted {
                 let label = if corrupted.value { t("타락한 매물만", "Only corrupted") } else { t("타락하지 않은 매물만", "Only not corrupted") };
-                check(ui, &mut corrupted.enabled, true, label.into());
+                check(ui, &mut corrupted.enabled, true, label.into(), None);
             }
         });
     });
+}
+
+/// What stands between the text of a row and its numbers.
+enum Badge {
+    Tier(Option<u32>),
+    Mark(String),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -361,21 +433,28 @@ fn filter_row(
     fields: &mut Fields,
     id: Id,
     label: String,
-    tier: Option<u32>,
+    badge: Badge,
     enabled: &mut bool,
     searchable: bool,
     numbers: Option<(&mut Option<f64>, &mut Option<f64>, f64)>,
 ) {
     ui.horizontal(|ui| {
         let gap = ui.spacing().item_spacing.x;
-        let width = ui.available_width() - 2.0 * NUMBER_WIDTH - BADGE_WIDTH - 3.0 * gap;
+        let mark = match &badge {
+            Badge::Mark(key) => settings::with(|settings| settings.map_marks.get(key).copied()),
+            Badge::Tier(_) => None,
+        };
+        let badge_width = if matches!(badge, Badge::Mark(_)) { MARK_WIDTH } else { BADGE_WIDTH };
+        let width = ui.available_width() - 2.0 * NUMBER_WIDTH - badge_width - 3.0 * gap;
         ui.allocate_ui_with_layout(vec2(width, 24.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
-            check(ui, enabled, searchable, label);
+            check(ui, enabled, searchable, label, mark.map(|mark| mark_style(mark).0));
         });
-        cell(ui, BADGE_WIDTH, Layout::right_to_left(Align::Center), |ui| {
-            if let Some(tier) = tier {
-                ui.label(muted(format!("T{tier}")).small());
+        cell(ui, badge_width, Layout::right_to_left(Align::Center), |ui| {
+            match badge {
+                Badge::Tier(Some(tier)) => _ = ui.label(muted(format!("T{tier}")).small()),
+                Badge::Tier(None) => {}
+                Badge::Mark(key) => mark_button(ui, &key, mark),
             }
         });
         if let Some((min, max, value)) = numbers {
@@ -483,8 +562,12 @@ fn scroll(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 
 fn price(ui: &mut Ui, size: f32, amount: f64, currency: &str, icons: &[TextureHandle; 3]) {
     ui.label(RichText::new(short(amount)).font(bold(size)).color(Color32::WHITE));
+    coin(ui, currency, 20.0, icons);
+}
+
+fn coin(ui: &mut Ui, currency: &str, size: f32, icons: &[TextureHandle; 3]) {
     match icons.iter().find(|icon| icon.name() == currency) {
-        Some(icon) => ui.image((icon.id(), vec2(20.0, 20.0))),
+        Some(icon) => ui.image((icon.id(), vec2(size, size))),
         None => ui.add(egui::Label::new(currency_name(currency)).truncate()),
     };
 }
@@ -611,10 +694,18 @@ fn ago(time: &str, now: i64) -> Option<String> {
     })
 }
 
-fn footer(ui: &mut Ui, search: &Search) {
+fn footer(ui: &mut Ui, search: &Search, rates: Option<&Rates>, icons: &[TextureHandle; 3]) {
     section(ui, PANEL, |ui| {
         ui.horizontal(|ui| {
             ui.label(muted(t("Esc 닫기", "Esc closes")).small());
+            if let Some(rates) = rates {
+                ui.add_space(8.0);
+                coin(ui, "divine", 16.0, icons);
+                for (currency, value) in &rates.values {
+                    ui.label(muted(format!("= {}", short(*value))).small());
+                    coin(ui, currency, 16.0, icons);
+                }
+            }
             if let Search::Done { page, .. } = search {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let link = RichText::new(t("거래소에서 보기", "Open on the trade site")).small().color(GOLD);
@@ -643,6 +734,7 @@ impl Overlay {
         let mut picked = None;
         let mut search = false;
         let mut exchange = true;
+        let mut identified = None;
         let mut guard = self.view.lock().unwrap();
         let view = &mut *guard;
 
@@ -672,7 +764,15 @@ impl Overlay {
                 section(ui, PANEL, |ui| ui.colored_label(ERROR, notice));
             }
             if let Some(item) = &view.item {
-                section(ui, PANEL, |ui| item_block(ui, item));
+                section(ui, PANEL, |ui| {
+                    item_block(ui, item);
+                    if let Some(filters) = view.filters.as_ref().filter(|filters| filters.map) {
+                        map_summary(ui, filters);
+                    }
+                });
+                if !view.candidates.is_empty() {
+                    identified = unique_picker(ui, &view.candidates);
+                }
             } else if view.notice.is_none() {
                 let key = settings::current().price_key;
                 let text = match t("ko", "en") {
@@ -708,7 +808,8 @@ impl Overlay {
                         (search, exchange) = (true, false);
                     }
                 });
-                footer(ui, &view.search);
+                let rates = view.rates.as_ref().filter(|rates| Some(&rates.league) == view.league.as_ref());
+                footer(ui, &view.search, rates, icons);
             }
         });
 
@@ -718,6 +819,12 @@ impl Overlay {
             fields.scrolled_at = pointer;
         }
 
+        if let Some(name) = identified {
+            // Cleared at once, so a second click cannot pick another one.
+            view.candidates.clear();
+            view.search = Search::Running;
+            let _ = self.jobs.send(Job::Identify(name));
+        }
         // On leaving, so that trying several choices costs one request.
         if was_open && !view.settings_open {
             let _ = self.jobs.send(Job::Reload);
@@ -828,7 +935,7 @@ mod tests {
                 modifiers: Default::default(),
             };
             for events in [vec![], vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
-                frame(&ctx, events, |ui| check(ui, &mut on, usable, "생명력".into()));
+                frame(&ctx, events, |ui| check(ui, &mut on, usable, "생명력".into(), None));
             }
             assert_eq!(on, usable);
         }
@@ -855,6 +962,8 @@ mod tests {
             View { settings_open: true, ..loaded(Search::Idle) },
             loaded(Search::Running),
             loaded(Search::Failed("요청 한도에 도달했습니다.".into())),
+            View { candidates: vec![("가".into(), "A".into())], filters: None, ..loaded(Search::Idle) },
+            View { rates: Some(Rates { league: "Standard".into(), values: vec![("chaos", 180.0)] }), ..loaded(Search::Running) },
             loaded(Search::Offers(vec![])),
             loaded(Search::Offers(offers())),
             loaded(Search::Done { total: 0, page: String::new(), listings: vec![] }),
@@ -943,11 +1052,24 @@ mod tests {
             let text = std::fs::read_to_string(root.join("../docs/analysis/samples/ko").join(file)).unwrap();
             let item = item::parse(&text, game, &names).unwrap();
             let filters = Filters::new(&item, item::match_stats(&item, &stats));
+            if filters.map {
+                settings::change(|settings| {
+                    let marks = [Mark::Danger, Mark::Warning, Mark::Good];
+                    let rows = filters.stats.iter().skip(1).zip(marks);
+                    settings.map_marks = rows.map(|(row, mark)| (mark_key(&row.line.text), mark)).collect();
+                });
+            }
+            let candidates = match file.contains("unique-axe") {
+                true => names.uniques_of("Vaal Hatchet").iter().map(|r| (r.name.to_string(), r.ref_name.to_string())).collect(),
+                false => vec![],
+            };
+            let filters = candidates.is_empty().then_some(filters);
+            let rates = Some(Rates { league: "Standard".into(), values: vec![("exalted", 346.3), ("chaos", 21.2)] });
             let search = match item.stack_size {
                 Some(_) => Search::Offers(offers()),
                 None => Search::Done { total: 42, page: String::new(), listings: market() },
             };
-            let view = View { game: Some(game), item: Some(item), filters: Some(filters), ..loaded(search) };
+            let view = View { game: Some(game), item: Some(item), filters, candidates, rates, ..loaded(search) };
             Overlay::new(Shared::new(view.into()), mpsc::channel().0)
         };
         for (name, game, data, file) in [
@@ -955,6 +1077,7 @@ mod tests {
             ("unique", Game::Poe1, "testdata/poe1/ko", "3.30-unique-corrupted-implicit-kaoms-primacy.txt"),
             ("gloves", Game::Poe2, "testdata/poe2/ko", "poe2/rare-gloves-armour.txt"),
             ("axe", Game::Poe1, "testdata/poe1/ko", "3.30-unique-axe-jack.txt"),
+            ("map", Game::Poe1, "testdata/poe1/ko", "3.30-rare-map-atlas-drops.txt"),
             ("currency", Game::Poe2, "testdata/poe2/ko", "poe2/currency-gnawed-rib.txt"),
         ] {
             crate::snapshot::save(name, &mut load(game, data, file), [575, 850], 1.25);
