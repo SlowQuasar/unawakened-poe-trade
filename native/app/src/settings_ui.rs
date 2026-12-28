@@ -9,7 +9,7 @@ use crate::settings::{
     self, COMMANDS, Command, Hotkey, LONGEST_SEARCH, Mark, RANGES, SEARCHES, Search, SearchList, Settings, TOOLS, Tool, ZOOMS, t,
 };
 use crate::ui::{BAR, BUTTON, ERROR, GOLD, MUTED, PANEL, TEXT, close_button, mark_button, muted};
-use crate::update::{self, REPOSITORY, State, VERSION};
+use crate::update::{self, LEAGUES, REPOSITORY, State, VERSION};
 
 /// Logical pixels before the window size setting.
 pub const SIZE: [f32; 2] = [760.0, 560.0];
@@ -455,6 +455,7 @@ impl Screen {
             ui.label(RichText::new("Unawakened PoE Trade").font(crate::font::bold(18.0)));
             ui.label(muted(t("아직 덜 깼습니다. 그래도 시세는 봅니다.", "Not quite awake. Still checks prices.")).italics());
             ui.label(format!("{} {VERSION}", t("버전", "Version")));
+            hint(ui, &format!("{} {LEAGUES}", t("지원 리그:", "Made for")));
             let link = |ui: &mut Ui, text: &str, page: &str| {
                 if ui.add(Button::new(RichText::new(text).underline()).fill(PANEL).stroke(Stroke::NONE)).clicked() {
                     platform::open_page(&format!("{REPOSITORY}/{page}"));

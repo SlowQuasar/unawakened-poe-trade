@@ -2,7 +2,7 @@ name: Build
 
 # master push: build only (sanity check, artifacts kept 7 days)
 # tag push v3.*: build and publish a GitHub Release (+ latest.yml for auto-update)
-# From version 4 on the native version is the official one, see native.yml.
+# From 2026.12.1 on the native version is the official one, see native.yml.
 on:
   push:
     branches:

@@ -11,6 +11,8 @@ use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHas
 use crate::settings;
 
 pub const REPOSITORY: &str = "https://github.com/SlowQuasar/unawakened-poe-trade";
+/// What the item data is made for. The version is only a date, <year>.<month>.<number>.
+pub const LEAGUES: &str = "PoE1 3.30 · PoE2 1.0";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Not `latest.yml`: that one belongs to the Electron version.
 const MANIFEST: &str = "native.json";
@@ -183,6 +185,11 @@ mod tests {
         }
         for (version, file) in [("1.0", "a.exe"), ("1.0.0.0", "a.exe"), ("v1.0.0", "a.exe"), ("1.0.0", "../a.exe"), ("1.0.0", "a?b")] {
             assert!(newer(&manifest(version, file), "0.9.0").is_err(), "{version} {file}");
+        }
+        // From the league numbers to dates, and over the end of a year.
+        for (old, new) in [("3.30.14", "2026.12.1"), ("2026.12.1", "2026.12.2"), ("2026.12.10", "2027.1.1")] {
+            assert!(newer(&manifest(new, "a.exe"), old).unwrap().is_some(), "{old} {new}");
+            assert!(newer(&manifest(old, "a.exe"), new).unwrap().is_none(), "{new} {old}");
         }
         assert!(newer(b"<html>", "0.9.0").is_err());
     }
