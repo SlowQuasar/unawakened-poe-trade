@@ -26,15 +26,16 @@ const FRAME: Duration = Duration::from_millis(16);
 enum Message {
     /// egui asks for this window to be drawn again at this time.
     Repaint(WindowId, Instant),
-    OpenSettings,
+    /// Whether closing them goes back to the game.
+    OpenSettings(bool),
 }
 
 static MESSAGES: OnceLock<EventLoopProxy<Message>> = OnceLock::new();
 
 /// Opens the settings window, or brings it to the front. Works from every thread.
-pub fn open_settings() {
+pub fn open_settings(from_game: bool) {
     if let Some(messages) = MESSAGES.get() {
-        let _ = messages.send_event(Message::OpenSettings);
+        let _ = messages.send_event(Message::OpenSettings(from_game));
     }
 }
 
@@ -60,6 +61,7 @@ struct Prices {
 struct Settings {
     surface: Surface,
     ui: settings_ui::Screen,
+    from_game: bool,
 }
 
 struct App {
@@ -102,7 +104,7 @@ fn create_prices(event_loop: &ActiveEventLoop) -> Prices {
 }
 
 /// In the middle of the screen the price window is on, which is the one with the game.
-fn create_settings(event_loop: &ActiveEventLoop, prices: &Window) -> Result<Settings, winit::error::OsError> {
+fn create_settings(event_loop: &ActiveEventLoop, prices: &Window, from_game: bool) -> Result<Settings, winit::error::OsError> {
     let monitor = prices.current_monitor().or_else(|| event_loop.primary_monitor());
     let zoom = settings::current().zoom as f32 / 100.0;
     let scale = monitor.as_ref().map_or(1.0, |monitor| monitor.scale_factor() as f32) * zoom;
@@ -125,7 +127,7 @@ fn create_settings(event_loop: &ActiveEventLoop, prices: &Window) -> Result<Sett
     // Kept while the window is open, so the size buttons stay under the pointer.
     surface.egui.set_zoom_factor(zoom);
     surface.window.focus_window();
-    Ok(Settings { surface, ui: settings_ui::Screen::new() })
+    Ok(Settings { surface, ui: settings_ui::Screen::new(), from_game })
 }
 
 impl App {
@@ -134,12 +136,16 @@ impl App {
     }
 
     fn close_settings(&mut self, outcome: Outcome) {
-        let Some(Settings { surface, ui }) = self.settings.take() else { return };
+        let Some(Settings { surface, ui, from_game }) = self.settings.take() else { return };
         if outcome == Outcome::Save {
             ui.save();
             if let Some(prices) = &self.prices {
                 let _ = prices.jobs.send(worker::Job::Reload);
             }
+        }
+        // Before the window is gone, while we may still choose what comes to the front.
+        if from_game && surface.window.has_focus() {
+            platform::focus_game();
         }
         drop(surface);
     }
@@ -150,7 +156,7 @@ impl ApplicationHandler<Message> for App {
         if self.prices.is_none() {
             self.prices = Some(create_prices(event_loop));
             if std::env::args().any(|argument| argument == "--settings") {
-                open_settings();
+                open_settings(false);
             }
         }
     }
@@ -167,13 +173,14 @@ impl ApplicationHandler<Message> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, message: Message) {
         let (id, at) = match message {
             Message::Repaint(id, at) => (id, at),
-            Message::OpenSettings => {
-                match (&self.settings, &self.prices) {
+            Message::OpenSettings(from_game) => {
+                match (&mut self.settings, &self.prices) {
                     (Some(open), _) => {
+                        open.from_game = from_game;
                         open.surface.window.set_minimized(false);
                         open.surface.window.focus_window();
                     }
-                    (None, Some(prices)) => match create_settings(event_loop, &prices.surface.window) {
+                    (None, Some(prices)) => match create_settings(event_loop, &prices.surface.window, from_game) {
                         Ok(settings) => self.settings = Some(settings),
                         Err(error) => eprintln!("cannot open the settings: {error}"),
                     },

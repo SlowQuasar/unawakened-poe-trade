@@ -74,10 +74,15 @@ pub struct Screen {
     refused: Option<&'static str>,
 }
 
+/// egui reports these like any other key, before the key they belong to.
+fn is_modifier(key: Key) -> bool {
+    ["Control", "Shift", "Alt", "Super"].iter().any(|name| key.name().starts_with(name))
+}
+
 /// The combination pressed in this frame. Modifiers alone do not count.
 fn pressed(events: &[Event]) -> Option<Option<Hotkey>> {
     events.iter().find_map(|event| match event {
-        Event::Key { key, pressed: true, repeat: false, modifiers, .. } if *key != Key::Escape => {
+        Event::Key { key, pressed: true, repeat: false, modifiers, .. } if *key != Key::Escape && !is_modifier(*key) => {
             Some(Hotkey::new(modifiers.ctrl, modifiers.shift, modifiers.alt, key.name()))
         }
         // These arrive as commands instead of keys.
@@ -140,6 +145,12 @@ impl Screen {
             if self.capturing.take().is_none() && ui.memory(|memory| memory.focused()).is_none() {
                 outcome = Some(Outcome::Cancel);
             }
+        }
+        // The key that opened the window closes it, unless that would lose changes.
+        let toggled = ui.input(|input| pressed(&input.events)) == Some(Some(self.before.toggle_key));
+        let busy = self.capturing.is_some() || ui.memory(|memory| memory.focused()).is_some();
+        if toggled && !busy && self.draft == self.before {
+            outcome = Some(Outcome::Cancel);
         }
         self.capture(ui);
         egui::CentralPanel::default().frame(Frame::new().fill(BAR)).show(ui, |ui| {
@@ -222,7 +233,7 @@ impl Screen {
         match self.page {
             Page::Hotkeys => {
                 row(ui, t("가격 확인", "Price check"), |ui| self.hotkey(ui, Slot::Price, 190.0));
-                row(ui, t("창 열기/닫기", "Open or close the window"), |ui| self.hotkey(ui, Slot::Toggle, 190.0));
+                row(ui, t("설정 열기/닫기", "Open or close the settings"), |ui| self.hotkey(ui, Slot::Toggle, 190.0));
                 self.problems(ui);
                 hint(ui, t("버튼을 누른 뒤 원하는 키를 누르세요.", "Click a button, then press the keys you want."));
             }
@@ -439,6 +450,12 @@ mod tests {
             assert_eq!(read(press(key, modifiers)), Some(Some(name.into())));
         }
         assert_eq!(read(press(Key::D, Modifiers::NONE)), Some(None));
+        // A person holds the modifier first.
+        for key in [Key::ControlLeft, Key::ControlRight, Key::ShiftLeft, Key::ShiftRight, Key::AltLeft, Key::AltRight] {
+            assert_eq!(read(press(key, Modifiers::CTRL)), None, "{key:?}");
+        }
+        let both = [press(Key::ControlLeft, Modifiers::CTRL), press(Key::E, Modifiers::CTRL)];
+        assert_eq!(pressed(&both).flatten().map(|key| key.to_string()), Some("Ctrl + E".into()));
         assert_eq!(read(Event::Copy), Some(None));
         assert_eq!(read(press(Key::Escape, Modifiers::NONE)), None);
         assert_eq!(pressed(&[]), None);
@@ -456,6 +473,24 @@ mod tests {
         assert_eq!((screen.refused, screen.draft.commands[0].key), (None, None));
         screen.assign(Slot::Price, "F7".parse().ok(), false);
         assert_eq!(screen.draft.price_key.to_string(), "F7");
+    }
+
+    #[test]
+    fn the_key_that_opened_it_closes_it() {
+        let run = |screen: &mut Screen| {
+            let ctx = egui::Context::default();
+            let key = Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT };
+            let input = egui::RawInput { events: vec![key], ..Default::default() };
+            let mut outcome = None;
+            ctx.run_ui(input, |ui| outcome = screen.ui(ui).or(outcome)).textures_delta.clear();
+            outcome
+        };
+        assert_eq!(run(&mut Screen::new()), Some(Outcome::Cancel));
+        let mut changed = Screen::new();
+        changed.draft.range += 5;
+        assert_eq!(run(&mut changed), None);
+        let mut waiting = Screen { capturing: Some(Slot::Price), ..Screen::new() };
+        assert_eq!(run(&mut waiting), None);
     }
 
     #[test]

@@ -38,7 +38,7 @@ const WM_FOCUS_OVERLAY: u32 = WM_APP + 4;
 /// The ids up to here are positions in `Settings::hotkeys`.
 const HK_CLOSE: i32 = 60;
 const HK_PRICE: i32 = 0;
-const HK_TOGGLE: i32 = 1;
+const HK_SETTINGS: i32 = 1;
 const HK_COMMANDS: i32 = 2;
 /// Faster commands make the game disconnect with "too many actions".
 const COMMAND_PAUSE: Duration = Duration::from_millis(300);
@@ -53,6 +53,8 @@ const MENU_QUIT: usize = 5;
 
 static OVERLAY: AtomicIsize = AtomicIsize::new(0);
 static CONTROL: AtomicIsize = AtomicIsize::new(0);
+/// The game window that was in front last.
+static GAME: AtomicIsize = AtomicIsize::new(0);
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 /// One bit per hotkey that another program already owns.
 static TAKEN: AtomicU64 = AtomicU64::new(0);
@@ -121,6 +123,15 @@ pub fn hide_overlay() {
 /// Takes the keyboard from the game, for typing into a field.
 pub fn focus_overlay() {
     post(WM_FOCUS_OVERLAY);
+}
+
+/// Goes back to the game. Only works while one of our windows is in front.
+pub fn focus_game() {
+    if let Some(game) = hwnd(&GAME) {
+        unsafe {
+            let _ = SetForegroundWindow(game);
+        }
+    }
 }
 
 /// Ends the whole program the way the tray does.
@@ -256,6 +267,7 @@ unsafe fn update_foreground() {
 
             if let Some((game, window)) = active {
                 state.game_window = Some(window);
+                GAME.store(window.0 as isize, Ordering::Release);
                 if state.last_game != Some(game) {
                     state.last_game = Some(game);
                     let _ = state.events.send(Event::GameChanged(game));
@@ -430,18 +442,6 @@ unsafe fn close_overlay() {
     }
 }
 
-unsafe fn open_overlay() {
-    unsafe {
-        STATE.with_borrow_mut(|s| {
-            if let Some(state) = s {
-                let _ = GetCursorPos(&mut state.cursor_at_press);
-                set_visible(state, true);
-            }
-        });
-        take_focus();
-    }
-}
-
 fn run_command(position: usize) {
     let ready = STATE.with_borrow_mut(|s| {
         let Some(state) = s else { return false };
@@ -467,13 +467,8 @@ unsafe fn on_hotkey(id: i32) {
                 let _ = state.events.send(Event::PriceCheck { game });
             }),
             HK_CLOSE => close_overlay(),
-            HK_TOGGLE => {
-                if overlay_visible() {
-                    close_overlay();
-                    return;
-                }
-                open_overlay();
-            }
+            // The price window closes by itself, because the game loses the focus.
+            HK_SETTINGS => crate::window::open_settings(true),
             id if id >= HK_COMMANDS => run_command((id - HK_COMMANDS) as usize),
             _ => {}
         }
@@ -525,7 +520,7 @@ unsafe fn tray_menu(window: HWND) {
             MENU_POE1 => Some(Game::Poe1),
             MENU_POE2 => Some(Game::Poe2),
             MENU_SETTINGS => {
-                crate::window::open_settings();
+                crate::window::open_settings(false);
                 return;
             }
             MENU_QUIT => {

@@ -229,7 +229,7 @@ fn header(ui: &mut Ui, view: &View, picked: &mut Option<String>) {
                     platform::hide_overlay();
                 }
                 if ui.button(muted(t("설정", "Settings"))).clicked() {
-                    crate::window::open_settings();
+                    crate::window::open_settings(true);
                 }
             });
         });
