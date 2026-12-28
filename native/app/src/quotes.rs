@@ -1,0 +1,286 @@
+//! Which poe.ninja price belongs to an item, and which other items are worth showing with it.
+
+use core_types::StatLine;
+use item::{GameData, ParsedItem, Rarity};
+use trade::{Economy, Estimate, PriceKey, Quote};
+
+use crate::poe1::has;
+
+/// What to look up once the price list is there.
+#[derive(Clone, Default)]
+pub struct Wanted {
+    own: Option<PriceKey>,
+    /// Name in the user's language, and the item itself.
+    related: Vec<(String, PriceKey)>,
+    /// Prices of bases that hardly anybody sells are far off.
+    base: bool,
+}
+
+pub struct Related {
+    pub name: String,
+    pub chaos: Option<f64>,
+    /// The checked item itself.
+    pub own: bool,
+}
+
+#[derive(Default)]
+pub struct Prices {
+    pub quote: Option<Quote>,
+    pub related: Vec<Related>,
+    /// Chaos orbs for one divine orb.
+    pub divine: Option<f64>,
+}
+
+/// What poeprices.info said, or why it did not.
+pub type Prediction = Result<Estimate, String>;
+
+/// Uniques that come in kinds with very different prices: name, modifier, and the kind it shows.
+const KINDS: [(&str, &str, &str); 21] = [
+    ("Volkuur's Guidance", "1662717006", "Cold"),
+    ("Volkuur's Guidance", "3964634628", "Fire"),
+    ("Volkuur's Guidance", "2885144362", "Lightning"),
+    ("Yriel's Fostering", "1753916791", "Maim"),
+    ("Yriel's Fostering", "1114411822", "Poison"),
+    ("Yriel's Fostering", "4058504226", "Bleeding"),
+    ("Doryani's Invitation", "1310194496", "Physical"),
+    ("Doryani's Invitation", "3962278098", "Fire"),
+    ("Doryani's Invitation", "3291658075", "Cold"),
+    ("Doryani's Invitation", "2231156303", "Lightning"),
+    ("Impresence", "2387423236", "Cold"),
+    ("Impresence", "3531280422", "Chaos"),
+    ("Impresence", "321077055", "Fire"),
+    ("Impresence", "1334060246", "Lightning"),
+    ("Impresence", "960081730", "Physical"),
+    ("Bubonic Trail", "3527617737", "Jewels"),
+    ("Lightpoacher", "3527617737", "Jewels"),
+    ("Shroud of the Lightless", "3527617737", "Jewels"),
+    ("Tombfist", "3527617737", "Jewels"),
+    ("Voices", "1085446536", "passives"),
+    // Its kinds need several modifiers at once, so it has no price here.
+    ("Atziri's Splendour", "", ""),
+];
+
+fn unique_kind(item: &ParsedItem, lines: &[StatLine]) -> Option<String> {
+    let mut kinds = KINDS.iter().filter(|(name, ..)| *name == item.ref_name);
+    let (_, hash, kind) = kinds.find(|(_, hash, _)| has(lines, &[hash]))?;
+    let count = lines.iter().find(|line| has(std::slice::from_ref(line), &[hash])).and_then(|line| line.roll);
+    Some(match (*kind, count.map(|roll| roll.value)) {
+        ("Jewels", Some(1.0)) => "1 Jewel".into(),
+        ("Jewels" | "passives", Some(count)) => format!("{count} {kind}"),
+        _ => (*kind).into(),
+    })
+}
+
+fn gem_variant(item: &ParsedItem) -> String {
+    let level = item.gem_level.unwrap_or(1);
+    let special = item.details.max_gem_level.is_some_and(|max| max < 20);
+    let odd = ["Portal", "Brand Recall", "Blood and Sand"].contains(&item.ref_name.as_str());
+    let mut variant = if special || odd || level >= 20 { level } else { 1 }.to_string();
+    if let Some(quality) = item.quality
+        && !(special && !item.ref_name.starts_with("Awakened "))
+        && !(item.ref_name == "Brand Recall" && item.corrupted)
+    {
+        // A few orbs away from 20 is as good as 20.
+        variant += &format!("/{}", if (16..=20).contains(&quality) { 20 } else { quality });
+    }
+    if item.corrupted && item.ref_name != "Portal" {
+        variant.push('c');
+    }
+    variant
+}
+
+fn is_base(item: &ParsedItem) -> bool {
+    matches!(item.rarity, Some(Rarity::Normal | Rarity::Magic | Rarity::Rare))
+        && item.trade_category().is_some_and(|category| {
+            ["accessory.", "armour.", "weapon."].iter().any(|group| category.starts_with(group))
+        })
+}
+
+fn own_key(item: &ParsedItem, lines: &[StatLine]) -> Option<PriceKey> {
+    let details = &item.details;
+    let key = |namespace: &str, name: &str, variant: Option<String>| PriceKey {
+        namespace: namespace.into(),
+        name: name.into(),
+        variant,
+    };
+    let influence = |name: &str| name[..1].to_uppercase() + &name[1..];
+    match item.rarity {
+        // A gem with a built-in support has its own, very different price.
+        Some(Rarity::Gem) if lines.is_empty() => {
+            let name = details.vaal.as_ref().map_or(&item.ref_name, |gem| &gem.ref_name);
+            Some(key("GEM", name, Some(gem_variant(item))))
+        }
+        Some(Rarity::Gem) => None,
+        Some(Rarity::DivinationCard) => Some(key("DIVINATION_CARD", &item.ref_name, None)),
+        Some(Rarity::Unique) => {
+            let base = item.unique_base.clone()?;
+            let kind = unique_kind(item, lines);
+            if details.foulborn || kind.is_none() && KINDS.iter().any(|(name, ..)| *name == item.ref_name) {
+                return None;
+            }
+            if item.category == Some("Map") {
+                return Some(key("UNIQUE", &item.ref_name, Some("T0".into())));
+            }
+            let base = match item.category {
+                // Only this one comes on two bases.
+                Some("Flask") => Some(base).filter(|_| item.ref_name == "Stormblood"),
+                Some("Sanctum Relic") => Some("Relic".into()),
+                _ => Some(base),
+            };
+            let parts: Vec<_> = [kind, base, details.links.map(|links| format!("{links}L"))].into_iter().flatten().collect();
+            Some(key("UNIQUE", &item.ref_name, (!parts.is_empty()).then(|| parts.join(", "))))
+        }
+        _ if is_base(item) => {
+            let level = item.item_level?;
+            let level = if level >= 86 { "86+".into() } else { level.to_string() };
+            let variant = match details.influences[..] {
+                [] => level,
+                [one] => format!("{level}, {}", influence(one)),
+                _ => return None,
+            };
+            Some(key("ITEM", &item.ref_name, Some(variant)))
+        }
+        // The name with its tier marks a map, see `prices`.
+        _ if item.category == Some("Map") => {
+            Some(key("ITEM", &format!("{} (Tier {})", item.ref_name, item.map_tier?), Some("Map".into())))
+        }
+        _ => Some(key("ITEM", &item.ref_name, None)),
+    }
+}
+
+/// "UNIQUE::Doryani's Catalyst // Vaal Sceptre"
+fn read_key(text: &str) -> Option<PriceKey> {
+    let (namespace, rest) = text.split_once("::")?;
+    let (name, variant) = rest.split_once(" // ").map_or((rest, None), |(name, variant)| (name, Some(variant)));
+    Some(PriceKey { namespace: namespace.into(), name: name.into(), variant: variant.map(String::from) })
+}
+
+/// Items that drop from the same place or come out of this one.
+fn related(own: &PriceKey, data: &GameData) -> Vec<(String, PriceKey)> {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        query: Vec<String>,
+        items: Vec<String>,
+    }
+    let entries: Vec<Entry> =
+        serde_json::from_str(include_str!("../../../renderer/public/data/item-drop.json")).unwrap_or_default();
+    let is_own = |text: &String| read_key(text).as_ref() == Some(own);
+    let Some(entry) = entries.into_iter().find(|entry| entry.query.iter().any(is_own)) else { return Vec::new() };
+    entry
+        .query
+        .iter()
+        .chain(&entry.items)
+        .filter_map(|text| {
+            let key = read_key(text)?;
+            let name = data.by_ref(&key.namespace, &key.name).map_or(key.name.clone(), |record| record.name.to_string());
+            Some((name, key))
+        })
+        .collect()
+}
+
+pub fn wanted(item: &ParsedItem, lines: &[StatLine], data: &GameData) -> Wanted {
+    let own = own_key(item, lines);
+    let related = own.as_ref().map(|own| related(own, data)).unwrap_or_default();
+    Wanted { own, related, base: is_base(item) }
+}
+
+impl Wanted {
+    pub fn is_empty(&self) -> bool {
+        self.own.is_none()
+    }
+
+    pub fn prices(&self, economy: &Economy) -> Prices {
+        let find = |key: &PriceKey| match key.variant.as_deref() {
+            Some("Map") => economy.find_map(&key.name),
+            _ => economy.find(key),
+        };
+        let quote = self.own.as_ref().and_then(find).filter(|quote| !self.base || !quote.graph.is_empty());
+        let related = self
+            .related
+            .iter()
+            .map(|(name, key)| Related {
+                name: name.clone(),
+                chaos: find(key).map(|quote| quote.chaos),
+                own: Some(key) == self.own.as_ref(),
+            })
+            .collect();
+        Prices { quote, related, divine: economy.divine() }
+    }
+}
+
+/// Whether the last week went up (1), down (-1) or neither, and by how much in percent.
+pub fn trend(graph: &[f64]) -> Option<(i8, f64)> {
+    if graph.len() < 2 {
+        return None;
+    }
+    let mostly = |good: fn(&f64) -> bool| {
+        graph.len() == 7 && (graph.iter().filter(|day| good(day)).count() >= 4 || graph[4..].iter().all(good))
+    };
+    let direction = i8::from(mostly(|day| *day > 0.0));
+    let direction = if direction == 0 { -i8::from(mostly(|day| *day < 0.0)) } else { direction };
+    let mean = graph.iter().sum::<f64>() / graph.len() as f64;
+    let spread = graph.iter().map(|day| (day - mean).powi(2)).sum::<f64>() / (graph.len() - 1) as f64;
+    Some((direction, (spread.sqrt() * 2.0).round()))
+}
+
+/// Divine orbs once it is about as much as one, chaos orbs below.
+pub fn in_best_currency(chaos: f64, divine: Option<f64>) -> (f64, &'static str) {
+    match divine {
+        Some(divine) if chaos > divine * 0.94 => (chaos / divine, "divine"),
+        _ => (chaos, "chaos"),
+    }
+}
+
+/// Rare gear is what poeprices.info can judge. It reads English only.
+pub fn can_estimate(item: &ParsedItem) -> bool {
+    item.game == core_types::Game::Poe1
+        && item.rarity == Some(Rarity::Rare)
+        && !item.unidentified
+        && item.trade_category().is_some_and(|category| {
+            ["accessory.", "armour.", "weapon.", "jewel"].iter().any(|group| category.starts_with(group))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_types::Game;
+
+    #[test]
+    fn names_items_like_the_price_site() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let folder = root.join("../renderer/public/data/ko");
+        let data = GameData::load(&folder).unwrap();
+        let stats = item::StatData::load(&folder).unwrap();
+        let wanted = |text: &str| {
+            let item = item::parse(text, Game::Poe1, &data).unwrap();
+            wanted(&item, &item::match_stats(&item, &stats), &data)
+        };
+        let named = |text: &str| wanted(text).own.map(|key| (key.name, key.variant.unwrap_or_default()));
+        let is = |name: &str, variant: &str| Some((name.to_string(), variant.to_string()));
+        let sample = |file: &str| std::fs::read_to_string(root.join("../docs/analysis/samples/ko").join(file)).unwrap();
+
+        assert_eq!(named(&sample("3.30-unique-axe-jack.txt")), is("Jack, the Axe", "Vaal Hatchet"));
+        assert_eq!(named(&sample("3.30-thread-expedition.txt")), is("Expedition Thread", ""));
+        assert_eq!(named(&sample("3.30-rare-map-atlas-drops.txt")), is("Map (Tier 16)", "Map"));
+        assert_eq!(named("아이템 희귀도: 젬\n은총\n--------\n레벨: 20 (최대)\n퀄리티: +19%\n--------\n타락"), is("Grace", "20/20c"));
+        let base = "아이템 종류: 갑옷\n아이템 희귀도: 일반\n바알 예복\n--------\n아이템 레벨: 87\n--------\n쉐이퍼 아이템";
+        assert_eq!(named(base), is("Vaal Regalia", "86+, Shaper"));
+
+        let fragment = "아이템 종류: 지도 조각\n아이템 희귀도: 일반\n여명의 희생\n--------\n지도 장치에서 사용";
+        let fragment = data.by_ref("ITEM", "Sacrifice at Dawn").map(|record| fragment.replace("여명의 희생", &record.name));
+        let found = wanted(&fragment.unwrap());
+        assert!(found.related.len() > 8 && found.related.iter().any(|(name, _)| name == "앗지리의 약속"), "{:?}", found.related);
+        assert!(!found.is_empty());
+    }
+
+    #[test]
+    fn reads_the_last_week() {
+        assert_eq!(trend(&[1.0]), None);
+        assert_eq!(trend(&[-1.0, 1.0, 2.0, 3.0, 4.0, -5.0, 6.0]).unwrap().0, 1);
+        assert_eq!(trend(&[1.0, 1.0, 1.0, 0.0, -4.0, -5.0, -6.0]).unwrap().0, -1);
+        assert_eq!(trend(&[0.0; 7]), Some((0, 0.0)));
+        assert_eq!(in_best_currency(400.0, Some(200.0)), (2.0, "divine"));
+        assert_eq!(in_best_currency(100.0, Some(200.0)), (100.0, "chaos"));
+    }
+}

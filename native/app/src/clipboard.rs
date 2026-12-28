@@ -12,21 +12,22 @@ const TIMEOUT: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(8);
 
 /// Sends Ctrl+C to the game. Both games copy the detailed text since 3.29.
-pub fn copy_item() -> Option<String> {
+/// `held` is the key of the hotkey.
+pub fn copy_item(held: u16) -> Option<String> {
     let kept = crate::settings::with(|settings| settings.restore_clipboard).then(read_text).flatten();
-    let copied = copy();
+    let copied = copy(held);
     if let (Some(_), Some(kept)) = (&copied, kept) {
         crate::chat::write_text(crate::platform::control_window(), &kept);
     }
     copied
 }
 
-fn copy() -> Option<String> {
+fn copy(held: u16) -> Option<String> {
     let before = unsafe { GetClipboardSequenceNumber() };
     let ctrl_held = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
 
     // The game must not see the rest of the hotkey as still held.
-    release(crate::settings::current().price_key.key, &[VK_SHIFT, VK_MENU]);
+    release(held, &[VK_SHIFT, VK_MENU]);
     if ctrl_held {
         send(&[key(VK_C, false), key(VK_C, true)]);
     } else {
@@ -70,7 +71,7 @@ pub fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16;
     let mut flags = KEYEVENTF_SCANCODE;
     // Without this they are the keys of the number pad.
-    if matches!(vk, VK_HOME | VK_DELETE | VK_UP | VK_INSERT | VK_END | VK_PRIOR | VK_NEXT) {
+    if matches!(vk, VK_HOME | VK_DELETE | VK_UP | VK_LEFT | VK_RIGHT | VK_INSERT | VK_END | VK_PRIOR | VK_NEXT) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
     if up {

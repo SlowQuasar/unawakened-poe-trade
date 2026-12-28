@@ -52,6 +52,18 @@ fn script(text: &str, send: bool) -> (String, Vec<(VIRTUAL_KEY, bool)>) {
 /// `held` is the key of the hotkey.
 pub fn run(text: &str, send: bool, held: u16) {
     let (paste, keys) = script(text.trim(), send);
+    type_in(paste, keys, held);
+}
+
+/// Shows every item with this name in the open stash.
+pub fn search_stash(name: &str, held: u16) {
+    let ctrl = |key| [(VK_CONTROL, false), (key, false), (key, true), (VK_CONTROL, true)];
+    let keys = [&ctrl(VK_F)[..], &ctrl(VK_V), &[(VK_RETURN, false), (VK_RETURN, true)]].concat();
+    // Quotes make the game look for the whole name.
+    type_in(format!("\"{name}\""), keys, held);
+}
+
+fn type_in(paste: String, keys: Vec<(VIRTUAL_KEY, bool)>, held: u16) {
     if paste.is_empty() {
         return;
     }

@@ -4,11 +4,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use egui::{self, Align, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
 use core_types::StatKind;
 use item::{ParsedItem, Rarity};
-use trade::{Listing, Offer};
+use trade::{Listing, Offer, Status};
 
-use crate::filters::{Filters, Property, PropertyRow, StatRow};
+use crate::filters::{Filters, Property, PropertyRow, StatRow, currencies, times};
 use crate::font::bold;
 use crate::platform;
+use crate::quotes;
 use crate::settings::{self, Mark, mark_key, t};
 use crate::worker::{Job, Rates, Search, Shared, View};
 
@@ -319,6 +320,13 @@ fn name_bar(ui: &mut Ui, item: &ParsedItem, filters: &mut Filters) {
 
 /// A small button for a basic property; its number can be edited in place.
 fn chip(ui: &mut Ui, fields: &mut Fields, id: Id, row: &mut PropertyRow) {
+    let ranged = row.max.is_some() || row.property == Property::MapTier;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let label = ui.painter().layout_no_wrap(row.property.label().into(), font, TEXT).size().x;
+    // The frame would break between its text and its number instead of moving to the next line.
+    if ui.available_size_before_wrap().x < label + 24.0 + NUMBER_WIDTH * if ranged { 2.3 } else { 1.0 } {
+        ui.end_row();
+    }
     let edge = if row.enabled { MUTED } else { BAR };
     Frame::new().fill(BAR).corner_radius(4).stroke(Stroke::new(1.0, edge)).inner_margin(Margin { left: 8, right: 2, top: 0, bottom: 0 }).show(
         ui,
@@ -331,7 +339,7 @@ fn chip(ui: &mut Ui, fields: &mut Fields, id: Id, row: &mut PropertyRow) {
                 row.enabled = !row.enabled;
             }
             let mut changed = fields.number(ui, id.with("min"), t("최소", "min"), &mut row.min, row.value);
-            if row.max.is_some() || row.property == Property::MapTier {
+            if ranged {
                 ui.label(muted("-"));
                 changed |= fields.number(ui, id.with("max"), t("최대", "max"), &mut row.max, row.value);
             }
@@ -669,6 +677,139 @@ fn striped(ui: &mut Ui, index: usize, add: impl FnOnce(&mut Ui)) -> egui::Respon
     row.response
 }
 
+/// The last week as a small line.
+fn sparkline(ui: &mut Ui, graph: &[f64]) {
+    let (rect, _) = ui.allocate_exact_size(vec2(54.0, 20.0), Sense::hover());
+    let low = graph.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = graph.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let height = (high - low).max(1.0);
+    let step = rect.width() / (graph.len() - 1) as f32;
+    let points = graph.iter().enumerate().map(|(day, value)| {
+        pos2(rect.left() + step * day as f32, rect.bottom() - 2.0 - ((value - low) / height) as f32 * (rect.height() - 4.0))
+    });
+    ui.painter().add(egui::Shape::line(points.collect(), Stroke::new(1.5, MUTED)));
+}
+
+/// What other sites say about the price, before anything is searched.
+fn quote_row(ui: &mut Ui, view: &View, icons: &[TextureHandle; 3]) {
+    let prices = &view.prices;
+    if prices.quote.is_none() && prices.related.is_empty() && view.prediction.is_none() {
+        return;
+    }
+    let worth = |ui: &mut Ui, size: f32, chaos: f64| {
+        let (amount, currency) = quotes::in_best_currency(chaos, prices.divine);
+        price(ui, size, amount, currency, icons);
+    };
+    ui.horizontal(|ui| {
+        ui.set_min_height(26.0);
+        if let Some(quote) = &prices.quote {
+            ui.label(muted(t("시세", "worth")).small());
+            worth(ui, 18.0, quote.chaos);
+            if let Some((direction, percent)) = quotes::trend(&quote.graph) {
+                ui.add_space(6.0);
+                sparkline(ui, &quote.graph);
+                let (sign, color) = match direction {
+                    1 => ("▲", INSTANT),
+                    -1 => ("▼", ERROR),
+                    _ => ("±", MUTED),
+                };
+                let label = format!("{sign} {percent}% · {}", t("7일", "7 days"));
+                ui.label(RichText::new(label).small().color(color));
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(quote) = &prices.quote
+                && ui.button(muted("poe.ninja").small()).clicked()
+            {
+                platform::open_page(&quote.page);
+            }
+            if !prices.related.is_empty() {
+                ui.menu_button(RichText::new(t("관련 아이템", "Related items")).small(), |ui| {
+                    egui::Grid::new("related").num_columns(2).striped(true).show(ui, |ui| {
+                        for related in &prices.related {
+                            ui.label(RichText::new(&related.name).color(if related.own { GOLD } else { TEXT }));
+                            ui.horizontal(|ui| match related.chaos {
+                                Some(chaos) => worth(ui, 14.0, chaos),
+                                None => _ = ui.label(muted("-")),
+                            });
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+        });
+    });
+    match &view.prediction {
+        Some(Ok(estimate)) => {
+            let row = ui.horizontal(|ui| {
+                ui.label(muted("poeprices.info").small());
+                ui.label(RichText::new(format!("{} ~", short(estimate.min))).font(bold(16.0)));
+                price(ui, 16.0, estimate.max, &estimate.currency, icons);
+                ui.label(muted(format!("{} {}%", t("신뢰도", "confidence"), estimate.confidence)).small());
+                if ui.button(muted(t("열기", "Open")).small()).clicked() {
+                    platform::open_page(&estimate.page);
+                }
+            });
+            row.response.on_hover_ui(|ui| {
+                for (name, share) in &estimate.reasons {
+                    ui.label(format!("{:+.0}%  {name}", share * 100.0));
+                }
+            });
+        }
+        Some(Err(error)) => _ = ui.label(muted(format!("poeprices.info: {error}")).small()),
+        None => {}
+    }
+}
+
+/// Which listings count. Lists everything with a mark at the chosen ones.
+fn market_menu(ui: &mut Ui, filters: &mut Filters) {
+    let market = filters.market;
+    let mut parts = vec![match market.status {
+        Status::Any => t("오프라인 포함", "With offline"),
+        Status::Available => t("구매 가능", "Available"),
+        Status::Merchant => t("즉시 구매만", "Instant buyout"),
+    }];
+    let times = times();
+    let currencies = currencies(filters.game);
+    let chosen = |list: &[(Option<&'static str>, &'static str)], id: Option<&str>| {
+        id.and_then(|id| list.iter().find(|(known, _)| *known == Some(id))).map(|(_, name)| *name)
+    };
+    parts.extend(chosen(&times, market.listed));
+    parts.extend(chosen(&currencies, market.currency));
+    let color = if parts.len() > 1 || market.status != Status::Available { WARNING } else { MUTED };
+    ui.menu_button(RichText::new(format!("{} ▼", parts.join(" · "))).color(color).small(), |ui| {
+        ui.set_min_width(190.0);
+        for (status, name) in [
+            (Status::Available, t("구매 가능한 매물", "Available listings")),
+            (Status::Merchant, t("즉시 구매만", "Instant buyout only")),
+            (Status::Any, t("오프라인 판매자도", "Offline sellers too")),
+        ] {
+            if ui.selectable_label(market.status == status, name).clicked() {
+                filters.market.status = status;
+                // Without a limit most offline listings are forgotten ones.
+                filters.market.listed = (status == Status::Any).then_some("2months");
+            }
+        }
+        ui.separator();
+        for (id, name) in times {
+            if ui.selectable_label(market.listed == id, name).clicked() {
+                filters.market.listed = id;
+            }
+        }
+        ui.separator();
+        for (id, name) in currencies {
+            if ui.selectable_label(market.currency == id, name).clicked() {
+                filters.market.currency = id;
+                let game = filters.game.label();
+                settings::change(|settings| match id {
+                    Some(id) => _ = settings.currencies.insert(game.into(), id.into()),
+                    None => _ = settings.currencies.remove(game),
+                });
+            }
+        }
+    });
+}
+
 /// Returns true when the user asks for the item listings instead of the exchange.
 fn results(ui: &mut Ui, view: &View, icons: &[TextureHandle; 3]) -> bool {
     match &view.search {
@@ -871,11 +1012,12 @@ fn ago(time: &str, now: i64) -> Option<String> {
 }
 
 /// Search button, number of results and the link to the site. Returns true when a search was asked for.
-fn search_row(ui: &mut Ui, filters: &Filters, search: &Search, fields: &mut Fields) -> bool {
+fn search_row(ui: &mut Ui, filters: &mut Filters, search: &Search, fields: &mut Fields) -> bool {
     let ready = filters.can_search() && !matches!(search, Search::Running);
     ui.horizontal(|ui| {
         let button = egui::Button::new(t("검색", "Search")).min_size(vec2(80.0, 28.0));
         let clicked = ui.add_enabled(ready, button).clicked();
+        market_menu(ui, filters);
         if let Search::Done { total, page, .. } = search {
             ui.label(muted(format!("{}: {total}", t("검색 결과", "Results"))));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -946,6 +1088,8 @@ impl Overlay {
                 if filters.map {
                     map_summary(ui, filters);
                 }
+                quote_row(ui, view, icons);
+                let Some(filters) = &mut view.filters else { return };
                 chips(ui, filters, fields);
                 if !fields.collapsed {
                     // The rest of the window belongs to the prices, however many conditions there are.
@@ -1213,7 +1357,14 @@ mod tests {
                 Some(_) => Search::Offers(offers()),
                 None => Search::Done { total: 42, page: String::new(), listings: market() },
             };
-            let view = View { game: Some(game), item: Some(item), filters, candidates, rates, ..loaded(search) };
+            let related = [("아트지리의 약속", Some(3.0)), ("필멸의 분노", None)];
+            let prices = quotes::Prices {
+                quote: Some(trade::Quote { chaos: 1165.0, graph: vec![0.0, 12.0, -4.0, 8.0, 22.0, 18.0, 31.0], page: String::new() }),
+                related: related.map(|(name, chaos)| quotes::Related { name: name.into(), chaos, own: false }).into(),
+                divine: Some(782.5),
+            };
+            let prices = if game == Game::Poe1 { prices } else { Default::default() };
+            let view = View { game: Some(game), item: Some(item), filters, candidates, rates, prices, ..loaded(search) };
             Overlay::new(Shared::new(view.into()), mpsc::channel().0)
         };
         for (name, game, data, file) in [
@@ -1222,6 +1373,8 @@ mod tests {
             ("gloves", Game::Poe2, "data/poe2/ko", "poe2/rare-gloves-armour.txt"),
             ("axe", Game::Poe1, "../renderer/public/data/ko", "3.30-unique-axe-jack.txt"),
             ("map", Game::Poe1, "../renderer/public/data/ko", "3.30-rare-map-atlas-drops.txt"),
+            ("blight", Game::Poe1, "../renderer/public/data/ko", "3.30-rare-blighted-map.txt"),
+            ("mace", Game::Poe1, "../renderer/public/data/ko", "3.30-rare-twohand-mace-unidentified-corrupted.txt"),
             ("currency", Game::Poe2, "data/poe2/ko", "poe2/currency-gnawed-rib.txt"),
         ] {
             let mut overlay = load(game, data, file);

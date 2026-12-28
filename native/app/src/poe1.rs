@@ -11,7 +11,7 @@ fn hash(id: &str) -> &str {
     id.split_once(".stat_").map_or("", |(_, hash)| hash)
 }
 
-fn has(lines: &[StatLine], hashes: &[&str]) -> bool {
+pub fn has(lines: &[StatLine], hashes: &[&str]) -> bool {
     lines.iter().any(|line| line.trade_ids.iter().any(|id| hashes.contains(&hash(id))))
 }
 

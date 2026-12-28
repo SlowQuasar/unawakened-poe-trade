@@ -5,7 +5,7 @@ use egui::{Align, Button, Color32, Event, Frame, Id, Key, Layout, Margin, Rect, 
 use core_types::Game;
 
 use crate::platform;
-use crate::settings::{self, COMMANDS, Command, Hotkey, Mark, RANGES, Settings, ZOOMS, t};
+use crate::settings::{self, COMMANDS, TOOLS, Tool, Command, Hotkey, Mark, RANGES, Settings, ZOOMS, t};
 use crate::ui::{BAR, BUTTON, ERROR, GOLD, MUTED, PANEL, TEXT, close_button, mark_button, muted};
 use crate::update::{self, REPOSITORY, State, VERSION};
 
@@ -40,10 +40,15 @@ impl Page {
     }
 }
 
+/// Where the commands start in `Settings::hotkeys`.
+const FIRST_COMMAND: usize = 2 + TOOLS.len();
+
 #[derive(Clone, Copy, PartialEq)]
 enum Slot {
     Price,
     Toggle,
+    /// By position in `TOOLS`.
+    Tool(usize),
     /// By position in the settings.
     Command(usize),
 }
@@ -54,7 +59,8 @@ impl Slot {
         match self {
             Self::Price => 0,
             Self::Toggle => 1,
-            Self::Command(index) => index + 2,
+            Self::Tool(index) => index + 2,
+            Self::Command(index) => index + FIRST_COMMAND,
         }
     }
 }
@@ -211,6 +217,7 @@ impl Screen {
     /// The price window can change the league and the marks while this window is open, so those stay.
     fn apply(mut self, settings: &mut Settings) {
         self.draft.leagues = std::mem::take(&mut settings.leagues);
+        self.draft.currencies = std::mem::take(&mut settings.currencies);
         let mut marks = std::mem::take(&mut settings.map_marks);
         // Only what was changed here; the price window may have added others meanwhile.
         for key in self.before.map_marks.keys().chain(self.draft.map_marks.keys()) {
@@ -257,8 +264,29 @@ impl Screen {
             Page::Hotkeys => {
                 row(ui, t("가격 확인", "Price check"), |ui| self.hotkey(ui, Slot::Price, 190.0));
                 row(ui, t("설정 열기/닫기", "Open or close the settings"), |ui| self.hotkey(ui, Slot::Toggle, 190.0));
+                ui.add_space(8.0);
+                ui.label(muted(t("커서 아래 아이템으로", "With the item under the cursor")));
+                for (index, tool) in TOOLS.into_iter().enumerate() {
+                    let name = match tool {
+                        Tool::Wiki => t("위키 열기", "Open the wiki"),
+                        Tool::Database => t("PoEDB 열기", "Open PoEDB"),
+                        Tool::Craft => t("Craft of Exile 열기", "Open Craft of Exile"),
+                        Tool::Similar => t("보관함에서 같은 아이템 찾기", "Find it in the stash"),
+                    };
+                    row(ui, name, |ui| self.hotkey(ui, Slot::Tool(index), 190.0));
+                }
+                ui.add_space(8.0);
+                let text = t("Ctrl + 마우스 휠로 보관함 탭 넘기기", "Change the stash tab with Ctrl and the mouse wheel");
+                ui.checkbox(&mut self.draft.stash_scroll, text);
+                ui.add_space(8.0);
                 self.problems(ui);
-                hint(ui, t("버튼을 누른 뒤 원하는 키를 누르세요.", "Click a button, then press the keys you want."));
+                hint(
+                    ui,
+                    t(
+                        "버튼을 누른 뒤 원하는 키를 누르세요. 아이템 단축키는 Backspace로 지웁니다.",
+                        "Click a button, then press the keys you want. Backspace removes the key of a lookup.",
+                    ),
+                );
             }
             Page::Chat => self.commands(ui),
             Page::General => self.general(ui),
@@ -287,6 +315,11 @@ impl Screen {
                 );
                 ui.add_space(14.0);
                 ui.checkbox(&mut self.draft.show_seller, t("판매자 표시", "Show the seller"));
+                // The site reads English items only.
+                if self.draft.english {
+                    ui.checkbox(&mut self.draft.prediction, "Estimate rare PoE1 items with poeprices.info");
+                    hint(ui, "Sends the text of the item to that site.");
+                }
             }
             Page::Maps => {}
             Page::About => self.about(ui),
@@ -489,7 +522,7 @@ impl Screen {
             // A key that was changed here has not been tried yet.
             if let Some(key) = now
                 && now == new
-                && (position >= 2) == commands
+                && (position >= FIRST_COMMAND) == commands
                 && platform::hotkey_taken(position)
             {
                 let text = t("다른 프로그램이 쓰고 있어 작동하지 않습니다", "Used by another program, so it does not work");
@@ -513,7 +546,7 @@ impl Screen {
 
     fn capture(&mut self, ui: &mut Ui) {
         let Some(slot) = self.capturing else { return };
-        let clear = matches!(slot, Slot::Command(_)) && ui.input(|input| input.key_pressed(Key::Backspace));
+        let clear = matches!(slot, Slot::Command(_) | Slot::Tool(_)) && ui.input(|input| input.key_pressed(Key::Backspace));
         let key = match ui.input(|input| pressed(&input.events)) {
             _ if clear => None,
             None => return,
@@ -543,6 +576,7 @@ impl Screen {
         match (slot, key) {
             (Slot::Price, Some(key)) => self.draft.price_key = key,
             (Slot::Toggle, Some(key)) => self.draft.toggle_key = key,
+            (Slot::Tool(index), key) => self.draft.tool_keys[index] = key,
             (Slot::Command(index), key) => self.draft.commands[index].key = key,
             (_, None) => {}
         }

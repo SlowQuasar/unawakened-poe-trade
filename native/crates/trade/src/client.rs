@@ -29,7 +29,7 @@ pub struct Query {
     pub name: Option<String>,
     pub base_type: Option<String>,
     pub discriminator: Option<String>,
-    pub online_only: bool,
+    pub status: Status,
     pub stats: Vec<core_types::StatFilter>,
     /// Trade ids of stats a listing must not have.
     pub excluded: Vec<String>,
@@ -66,6 +66,7 @@ pub struct MoreFilter {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FilterValue {
     Option(String),
+    /// Whole numbers: the site refuses 6.0 links.
     Range(Option<f64>, Option<f64>),
     Raw(Value),
 }
@@ -77,9 +78,25 @@ pub struct EquipmentFilter {
     pub min: Option<f64>,
     pub max: Option<f64>,
 }
+/// Which sellers count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Status {
+    /// Offline sellers too.
+    #[default]
+    Any,
+    /// Online, or selling through a merchant's tab.
+    Available,
+    /// Can be bought at once from a merchant's tab.
+    Merchant,
+}
+
 impl Query {
     fn body(&self, game: Game) -> String {
-        let mut body = json!({"query":{"status":{"option":if self.online_only{"available"}else{"any"}}},"sort":{"price":"asc"}});
+        let mut body = json!({"query":{"status":{"option":match self.status {
+            Status::Any => "any",
+            Status::Available => "available",
+            Status::Merchant => "securable",
+        }}},"sort":{"price":"asc"}});
         for (key, value) in [("name", &self.name), ("type", &self.base_type)] {
             if let Some(value) = value {
                 body["query"][key] = match &self.discriminator {
@@ -168,7 +185,7 @@ impl ItemFilters {
                 FilterValue::Range(min, max) => {
                     for (bound, n) in [("min", min), ("max", max)] {
                         if let Some(n) = n {
-                            filter[bound] = json!(n);
+                            filter[bound] = json!(n.round() as i64);
                         }
                     }
                 }
@@ -284,7 +301,7 @@ impl From<Row> for Listing {
 struct Results<T> {
     result: Vec<T>,
 }
-pub(crate) fn encode(s: &str) -> String {
+pub fn encode(s: &str) -> String {
     use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
     const SET: percent_encoding::AsciiSet = NON_ALPHANUMERIC
         .remove(b'-')
@@ -593,7 +610,7 @@ mod tests {
         let q = Query {
             base_type: Some("Map".into()),
             discriminator: Some("x".into()),
-            online_only: true,
+            status: Status::Available,
             ..Default::default()
         };
         assert_eq!(
@@ -647,7 +664,7 @@ mod tests {
                     rarity: Some("nonunique"),
                     ..Default::default()
                 },
-                online_only: true,
+                status: Status::Available,
                 ..Default::default()
             },
         )?;
@@ -747,7 +764,7 @@ mod offline {
                     "mirrored":{"option":"false"}, "identified":{"option":"true"}
                 }},
                 "map_filters":{"filters":{"map_tier":{"min":1,"max":1}}},
-                "socket_filters":{"filters":{"links":{"min":6.0}}},
+                "socket_filters":{"filters":{"links":{"min":6}}},
                 "trade_filters":{"filters":{"price":{"option":"divine"}}}
             });
             let group = if game == Game::Poe1 { "misc_filters" } else { "type_filters" };

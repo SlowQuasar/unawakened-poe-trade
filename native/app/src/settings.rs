@@ -103,6 +103,18 @@ impl<'de> Deserialize<'de> for Hotkey {
     }
 }
 
+/// What else can be done with the item under the cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Wiki,
+    Database,
+    Craft,
+    /// Types the name of the item into the stash search.
+    Similar,
+}
+
+pub const TOOLS: [Tool; 4] = [Tool::Wiki, Tool::Database, Tool::Craft, Tool::Similar];
+
 /// More would not fit the hotkey ids.
 pub const COMMANDS: usize = 30;
 
@@ -126,6 +138,11 @@ impl Command {
 /// A key that cannot be used must not cost the user all other settings.
 fn usable_key<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Hotkey>, D::Error> {
     Ok(Option::<String>::deserialize(from)?.and_then(|text| text.parse().ok()))
+}
+
+fn usable_keys<'de, D: Deserializer<'de>>(from: D) -> Result<[Option<Hotkey>; TOOLS.len()], D::Error> {
+    let texts = Vec::<Option<String>>::deserialize(from)?;
+    Ok(std::array::from_fn(|index| texts.get(index)?.as_ref()?.parse().ok()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +192,15 @@ pub struct Settings {
     pub global_site: bool,
     pub price_key: Hotkey,
     pub toggle_key: Hotkey,
+    /// Keys of the lookups, in the order of [`TOOLS`].
+    #[serde(deserialize_with = "usable_keys")]
+    pub tool_keys: [Option<Hotkey>; TOOLS.len()],
+    /// Ctrl and the mouse wheel change the stash tab, wherever the cursor is.
+    pub stash_scroll: bool,
+    /// Asks poeprices.info about rare items, which sends them the item text.
+    pub prediction: bool,
+    /// The currency listings must ask for, by game.
+    pub currencies: BTreeMap<String, String>,
     /// Percent a listing may be worse than the item.
     pub range: u32,
     /// Size of the window in percent.
@@ -199,6 +225,10 @@ impl Settings {
             global_site: false,
             price_key: Hotkey { ctrl: true, shift: false, alt: false, key: 0x44 },
             toggle_key: Hotkey { ctrl: false, shift: true, alt: false, key: 0x20 },
+            tool_keys: [None; TOOLS.len()],
+            stash_scroll: true,
+            prediction: false,
+            currencies: BTreeMap::new(),
             range: 10,
             zoom: 100,
             private_league: String::new(),
@@ -238,9 +268,9 @@ impl Settings {
         }
         // One key can only do one thing.
         let mut used = vec![self.price_key, self.toggle_key];
-        for command in &mut self.commands {
-            match command.key {
-                Some(key) if used.contains(&key) => command.key = None,
+        for own in self.tool_keys.iter_mut().chain(self.commands.iter_mut().map(|command| &mut command.key)) {
+            match *own {
+                Some(key) if used.contains(&key) => *own = None,
                 Some(key) => used.push(key),
                 None => {}
             }
@@ -248,10 +278,10 @@ impl Settings {
         self
     }
 
-    /// Every hotkey in the order the platform numbers them: price, toggle, then the commands.
+    /// Every hotkey in the order the platform numbers them: price, toggle, the tools, then the commands.
     pub fn hotkeys(&self) -> Vec<Option<Hotkey>> {
         let own = [Some(self.price_key), Some(self.toggle_key)];
-        own.into_iter().chain(self.commands.iter().map(|command| command.key)).collect()
+        own.into_iter().chain(self.tool_keys).chain(self.commands.iter().map(|command| command.key)).collect()
     }
 }
 
@@ -293,7 +323,13 @@ fn from_electron(text: &str) -> Option<Settings> {
             })
             .collect();
     }
+    new.stash_scroll = old["stashScroll"] != false;
     let widgets = old["widgets"].as_array()?;
+    if let Some(check) = widgets.iter().find(|widget| widget["wmType"] == "item-check") {
+        for (own, name) in new.tool_keys.iter_mut().zip(["wikiKey", "poedbKey", "craftOfExileKey", "stashSearchKey"]) {
+            *own = check[name].as_str().and_then(|key| key.parse().ok());
+        }
+    }
     if let Some(maps) = widgets.iter().find(|widget| widget["wmType"] == "item-check").map(|widget| &widget["maps"]) {
         // It has three sets of marks, written as three letters; the one in use counts.
         let profile = maps["profile"].as_u64().unwrap_or(1).saturating_sub(1) as usize;
@@ -314,6 +350,10 @@ fn from_electron(text: &str) -> Option<Settings> {
         && let Ok(key) = format!("{hold} + {key}").parse()
     {
         new.price_key = key;
+    }
+    new.prediction = price["requestPricePrediction"] == true;
+    if let Some(currency) = price["defaultCurrency"].as_str() {
+        new.currencies.insert(Game::Poe1.label().into(), currency.into());
     }
     new.show_seller = price["showSeller"] != false;
     if let Some(range) = price["searchStatRange"].as_u64() {

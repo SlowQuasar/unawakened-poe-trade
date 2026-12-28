@@ -7,6 +7,7 @@ mod filters;
 mod font;
 mod platform;
 mod poe1;
+mod quotes;
 mod raster;
 mod settings;
 mod settings_ui;

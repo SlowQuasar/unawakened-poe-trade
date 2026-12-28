@@ -2,7 +2,7 @@
 
 use core_types::{Better, Game, Roll, StatFilter, StatKind, StatLine};
 use item::{AreaValue, ParsedItem, Rarity};
-use trade::{EquipmentFilter, FilterValue, ItemFilters, MoreFilter, Query};
+use trade::{EquipmentFilter, FilterValue, ItemFilters, MoreFilter, Query, Status};
 
 use crate::poe1;
 use crate::settings::{self, t};
@@ -216,12 +216,52 @@ pub struct Flag {
     pub sends: Sends,
 }
 
+/// Which listings count, whatever the item is. The keys are the trade site's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Market {
+    pub status: Status,
+    /// Listed within this time.
+    pub listed: Option<&'static str>,
+    pub currency: Option<&'static str>,
+}
+
+pub fn times() -> [(Option<&'static str>, &'static str); 7] {
+    [
+        (None, t("등록 기간 제한 없음", "Listed any time")),
+        (Some("1day"), t("하루 안에 등록", "Listed within a day")),
+        (Some("3days"), t("3일 안에 등록", "Within 3 days")),
+        (Some("1week"), t("1주 안에 등록", "Within a week")),
+        (Some("2weeks"), t("2주 안에 등록", "Within 2 weeks")),
+        (Some("1month"), t("한 달 안에 등록", "Within a month")),
+        (Some("2months"), t("두 달 안에 등록", "Within 2 months")),
+    ]
+}
+
+/// What sellers can ask for. The two games price in different orbs.
+pub fn currencies(game: Game) -> Vec<(Option<&'static str>, &'static str)> {
+    let any = (None, t("모든 화폐", "Any currency"));
+    let divine = (Some("divine"), t("디바인 오브만", "Divine orbs only"));
+    let chaos = (Some("chaos"), t("카오스 오브만", "Chaos orbs only"));
+    match game {
+        Game::Poe1 => vec![any, chaos, divine, (Some("chaos_divine"), t("카오스와 디바인", "Chaos and divine"))],
+        Game::Poe2 => vec![
+            any,
+            (Some("exalted"), t("엑잘티드 오브만", "Exalted orbs only")),
+            divine,
+            chaos,
+            (Some("exalted_divine"), t("엑잘티드와 디바인", "Exalted and divine")),
+        ],
+    }
+}
+
 pub struct Toggle {
     pub value: bool,
     pub enabled: bool,
 }
 
 pub struct Filters {
+    pub game: Game,
+    pub market: Market,
     /// Its modifiers can be marked as dangerous.
     pub map: bool,
     name: Option<String>,
@@ -666,7 +706,13 @@ impl Filters {
             discriminator = Some("map".into());
         }
 
+        // The currency chosen last stays, because it is a matter of taste; the rest starts over.
+        let currency = settings::with(|settings| settings.currencies.get(item.game.label()).cloned());
+        let currency = currencies(item.game).into_iter().find(|(id, _)| *id == currency.as_deref()).and_then(|(id, _)| id);
+
         Self {
+            game: item.game,
+            market: Market { status: Status::Available, listed: None, currency },
             name: named.then(|| if english { &item.ref_name } else { &item.name }.clone()),
             base_query,
             discriminator,
@@ -732,7 +778,7 @@ impl Filters {
                 Property::GemLevel => filters.gem_level = range,
                 Property::MapTier => filters.map_tier = range,
                 Property::WhiteSockets => {
-                    let white = serde_json::json!({ "w": row.min });
+                    let white = serde_json::json!({ "w": row.min.map(|count| count.round() as i64) });
                     filters.more.push(MoreFilter { group: "socket_filters", key: "sockets", value: FilterValue::Raw(white) });
                 }
                 property => {
@@ -743,6 +789,10 @@ impl Filters {
                     stats.extend(property.stat_id().map(|id| stat(vec![id.into()], row.min, row.max)));
                 }
             }
+        }
+        for (key, option) in [("indexed", self.market.listed), ("price", self.market.currency)] {
+            let value = option.map(|option| FilterValue::Option(option.into()));
+            filters.more.extend(value.map(|value| MoreFilter { group: "trade_filters", key, value }));
         }
         let mut base_type = self.base_query.clone().filter(|_| self.base_enabled);
         let mut discriminator = self.discriminator.clone().filter(|_| self.base_enabled);
@@ -764,7 +814,7 @@ impl Filters {
             base_type,
             discriminator,
             excluded,
-            online_only: true,
+            status: self.market.status,
             stats: self
                 .totals
                 .iter()
@@ -962,6 +1012,42 @@ pub mod tests {
         let filters = Filters::with(&base, vec![line(50.0, None, Better::Higher)], 0.0, true);
         assert_eq!(filters.query().base_type.as_deref(), Some("Cast Mitts"));
         assert_eq!((filters.base_type.as_deref(), filters.stats[0].min), (Some("주조한 미트"), Some(50.0)));
+    }
+
+    /// Sends eight searches to the real site.
+    #[test]
+    #[ignore = "asks poe.kakaogames.com whether it understands the PoE1 conditions"]
+    fn live_poe1_conditions() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let data = root.join("../renderer/public/data/ko");
+        let names = item::GameData::load(&data).unwrap();
+        let stats = item::StatData::load(&data).unwrap();
+        let client = trade::Client::new(trade::KAKAO, core_types::Lang::Ko).unwrap();
+        let sample = |file: &str| std::fs::read_to_string(root.join("../docs/analysis/samples/ko").join(file)).unwrap();
+        let head = "아이템 종류: 갑옷\n아이템 희귀도: ";
+        let texts = [
+            sample("3.30-rare-blighted-map.txt"),
+            sample("3.30-rare-map-hunter-citadel.txt"),
+            sample("3.30-rare-nightmare-map.txt"),
+            sample("unique-synthesised-sceptre-nebulis.txt"),
+            format!("{head}일반\n바알 예복\n--------\n홈: B-B-B-B-B-B \n--------\n아이템 레벨: 80\n--------\n쉐이퍼 아이템"),
+            "아이템 희귀도: 젬\n격려의 면죄\n--------\n레벨: 1\n--------\n설명".into(),
+            "아이템 희귀도: 젬\n은총\n--------\n레벨: 1\n--------\n바알 은총\n--------\n타락".into(),
+            "아이템 종류: 계약\n아이템 희귀도: 일반\n계약: 벙커\n--------\n지역 레벨: 70\n민첩함 필요(1레벨)\n--------\n아이템 레벨: 70".into(),
+        ];
+        // LIVE_FROM=4 leaves the first four out.
+        let from = std::env::var("LIVE_FROM").ok().and_then(|from| from.parse().ok()).unwrap_or(0);
+        for text in texts.into_iter().skip(from) {
+            let item = item::parse(&text, Game::Poe1, &names).unwrap();
+            let mut filters = Filters::with(&item, item::match_stats(&item, &stats), 20.0, false);
+            filters.market = Market { status: Status::Any, listed: Some("2months"), currency: Some("chaos_divine") };
+            let query = filters.query();
+            match client.search(Game::Poe1, "Standard", &query) {
+                Ok(found) => println!("{} {:?} -> {}", item.ref_name, query.base_type, found.total),
+                Err(error) => println!("{} FAILED {error:?} {query:?}", item.ref_name),
+            }
+            std::thread::sleep(std::time::Duration::from_secs(6));
+        }
     }
 
     /// Sends four searches to the real site.

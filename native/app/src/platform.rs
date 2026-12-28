@@ -17,7 +17,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-use crate::settings::{self, COMMANDS, Hotkey, t};
+use crate::settings::{self, COMMANDS, Hotkey, TOOLS, Tool, t};
 
 pub const OVERLAY_WIDTH: i32 = 460;
 
@@ -26,6 +26,11 @@ pub enum Event {
     GameChanged(Game),
     PriceCheck {
         game: Game,
+    },
+    /// One of the lookups, for the item under the cursor.
+    Tool {
+        game: Game,
+        tool: Tool,
     },
     Hidden,
 }
@@ -39,11 +44,14 @@ const WM_FOCUS_OVERLAY: u32 = WM_APP + 4;
 const HK_CLOSE: i32 = 60;
 const HK_PRICE: i32 = 0;
 const HK_SETTINGS: i32 = 1;
-const HK_COMMANDS: i32 = 2;
+const HK_TOOLS: i32 = 2;
+const HK_COMMANDS: i32 = HK_TOOLS + TOOLS.len() as i32;
 /// Faster commands make the game disconnect with "too many actions".
 const COMMAND_PAUSE: Duration = Duration::from_millis(300);
 
 const WM_HOTKEYS: u32 = WM_APP + 5;
+/// The wheel turned while Ctrl was held.
+const WM_WHEEL: u32 = WM_APP + 6;
 
 const MENU_AUTO: usize = 1;
 const MENU_POE1: usize = 2;
@@ -68,6 +76,8 @@ struct State {
     game_window: Option<HWND>,
     cursor_at_press: POINT,
     last_command: Option<Instant>,
+    /// Watches the mouse wheel while the game is in front.
+    wheel: Option<HHOOK>,
 }
 
 thread_local! {
@@ -169,6 +179,7 @@ unsafe fn run(events: Sender<Event>) {
             game_window: None,
             cursor_at_press: POINT::default(),
             last_command: None,
+            wheel: None,
         }));
 
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -289,6 +300,7 @@ unsafe fn update_foreground() {
             if active != state.active {
                 state.active = active;
                 register_hotkeys(active.is_some());
+                watch_wheel(state);
             }
             if active.is_none() && !is_overlay {
                 set_visible(state, false);
@@ -322,6 +334,53 @@ unsafe fn register_hotkeys(on: bool) {
                 let _ = UnregisterHotKey(Some(control), id);
             }
         }
+    }
+}
+
+/// Installed only while it is of use, because the system asks it about every mouse movement.
+unsafe fn watch_wheel(state: &mut State) {
+    let on = state.active.is_some() && settings::with(|settings| settings.stash_scroll);
+    unsafe {
+        if on && state.wheel.is_none() {
+            state.wheel = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), None, 0).ok();
+        } else if !on && let Some(hook) = state.wheel.take() {
+            let _ = UnhookWindowsHookEx(hook);
+        }
+    }
+}
+
+unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        if code == HC_ACTION as i32 && wparam.0 as u32 == WM_MOUSEWHEEL && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 {
+            let event = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+            let down = ((event.mouseData >> 16) as i16) < 0;
+            // Nothing slow may happen in here, or the mouse stutters.
+            if let Some(control) = hwnd(&CONTROL) {
+                let at = LPARAM((event.pt.y as isize) << 32 | event.pt.x as u32 as isize);
+                let _ = PostMessageW(Some(control), WM_WHEEL, WPARAM(down as usize), at);
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+}
+
+/// The game itself changes the tab when the cursor is over the stash.
+fn over_stash(game: RECT, at: POINT) -> bool {
+    let height = game.bottom - game.top;
+    let inside = game.top + height * 154 / 1600..game.top + height * 1192 / 1600;
+    at.x >= game.left && at.x <= game.left + height * 370 / 600 && inside.contains(&at.y)
+}
+
+unsafe fn change_tab(down: bool, at: POINT) {
+    let game = STATE.with_borrow(|s| s.as_ref().filter(|state| state.active.is_some())?.game_window);
+    let Some(area) = game.and_then(client_area) else { return };
+    let inside = |area: &RECT| (area.left..area.right).contains(&at.x) && (area.top..area.bottom).contains(&at.y);
+    let mut own = RECT::default();
+    let over_us = overlay_visible()
+        && hwnd(&OVERLAY).is_some_and(|overlay| unsafe { GetWindowRect(overlay, &mut own) }.is_ok() && inside(&own));
+    if inside(&area) && !over_us && !over_stash(area, at) {
+        let arrow = if down { VK_RIGHT } else { VK_LEFT };
+        crate::clipboard::send(&[crate::clipboard::key(arrow, false), crate::clipboard::key(arrow, true)]);
     }
 }
 
@@ -427,10 +486,12 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             WM_HOTKEYS => {
                 TAKEN.store(0, Ordering::Release);
                 register_hotkeys(false);
+                STATE.with_borrow_mut(|s| s.as_mut().map(|state| watch_wheel(state)));
                 if STATE.with_borrow(|s| s.as_ref().is_some_and(|state| state.active.is_some())) {
                     register_hotkeys(true);
                 }
             }
+            WM_WHEEL => change_tab(wparam.0 != 0, POINT { x: lparam.0 as i32, y: (lparam.0 >> 32) as i32 }),
             WM_HIDE_OVERLAY => close_overlay(),
             WM_FOCUS_OVERLAY if overlay_visible() => take_focus(),
             WM_TRAY if matches!(lparam.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP) => tray_menu(window),
@@ -482,6 +543,11 @@ unsafe fn on_hotkey(id: i32) {
             HK_CLOSE => close_overlay(),
             // The price window closes by itself, because the game loses the focus.
             HK_SETTINGS => crate::window::open_settings(true),
+            id if (HK_TOOLS..HK_COMMANDS).contains(&id) => STATE.with_borrow(|s| {
+                let Some(state) = s else { return };
+                let Some((game, _)) = state.active else { return };
+                let _ = state.events.send(Event::Tool { game, tool: TOOLS[(id - HK_TOOLS) as usize] });
+            }),
             id if id >= HK_COMMANDS => run_command((id - HK_COMMANDS) as usize),
             _ => {}
         }
@@ -560,6 +626,17 @@ mod tests {
         assert_eq!(left, 100 + 666);
         let (right, _, width, height) = overlay_rect(GAME, POINT { x: 1900, y: 500 }, 1.0);
         assert_eq!((right, width, height), (2020 - 666 - 460, 460, 1080));
+    }
+
+    #[test]
+    fn the_game_scrolls_its_own_stash() {
+        assert!(over_stash(GAME, POINT { x: 400, y: 500 }));
+        assert!(!over_stash(GAME, POINT { x: 900, y: 500 }));
+        assert!(!over_stash(GAME, POINT { x: 400, y: 1000 }));
+        // What the hook packs is what the handler unpacks, also on a screen to the left.
+        let (x, y) = (-1500, 700);
+        let packed = (y as isize) << 32 | x as u32 as isize;
+        assert_eq!((packed as i32, (packed >> 32) as i32), (x, y));
     }
 
     #[test]

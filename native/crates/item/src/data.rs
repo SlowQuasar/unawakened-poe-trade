@@ -177,7 +177,7 @@ impl GameData {
         found
     }
     /// The first record with this English name. Slow, but only a few items need it.
-    pub(crate) fn by_ref(&self, namespace: &str, name: &str) -> Option<&Record> {
+    pub fn by_ref(&self, namespace: &str, name: &str) -> Option<&Record> {
         self.records.iter().find(|r| *r.ref_name == *name && *r.namespace == *namespace)
     }
     /// What stands for `(.*)` in a text the data file gives as a pattern.
