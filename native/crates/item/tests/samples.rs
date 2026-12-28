@@ -5,10 +5,10 @@ use std::{fs, path::Path};
 
 #[test]
 fn korean() {
-    let d = GameData::load(Path::new("../../../renderer/public/data/ko")).unwrap();
+    let d = GameData::load(Path::new("../../data/poe1/ko")).unwrap();
     for dir in [
         "../../../docs/analysis/samples/ko",
-        "../../../renderer/test/fixtures/ko",
+        "tests/fixtures/ko",
     ] {
         let mut count = 0;
         for file in fs::read_dir(dir).unwrap() {
@@ -108,13 +108,13 @@ fn korean() {
 
 #[test]
 fn english() {
-    let d = GameData::load(Path::new("../../../renderer/public/data/en")).unwrap();
+    let d = GameData::load(Path::new("../../data/poe1/en")).unwrap();
     for (file, name, n) in [
         ("unique-body-cloak-of-flame", "Cloak of Flame", 4),
         ("rare-amulet-anointed-crafted", "Turquoise Amulet", 7),
     ] {
         let text = fs::read_to_string(format!(
-            "../../../renderer/test/fixtures/en/synthetic-{file}.txt"
+            "tests/fixtures/en/synthetic-{file}.txt"
         ))
         .unwrap();
         assert_eq!(item_language(&text), Some(En));

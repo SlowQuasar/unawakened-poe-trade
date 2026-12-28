@@ -12,7 +12,7 @@ const rowKey = row => JSON.stringify((row.stats ?? [row]).map(s => s.ref));
 const flatten = rows => rows.flatMap(r => r.stats ?? [r]);
 
 for (const lang of ['en', 'ko']) test(`${lang}: preserve every baseline row, group resolver, manual field, matcher and ID`, async () => {
-  const baseline = await read(`renderer/public/data/${lang}/stats.ndjson`);
+  const baseline = await read(`native/data/poe1/${lang}/stats.ndjson`);
   const output = await read(`tools/data-generator/out/staging/${lang}/stats.ndjson`);
   assert.ok(output.text.endsWith('\n'));
   assert.ok(!output.text.includes('\r'));

@@ -446,7 +446,7 @@ mod tests {
 
     #[test]
     fn rejects_unrelated_row_at_matching_hash() {
-        let dir = Path::new("../../../renderer/public/data/en");
+        let dir = Path::new("../../data/poe1/en");
         let data = GameData::load(dir).unwrap();
         let p = parse("Item Class: Rings\nRarity: Rare\nTest\nGold Ring", Game::Poe1, &data).unwrap();
         let row = serde_json::json!({

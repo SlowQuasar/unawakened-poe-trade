@@ -308,6 +308,8 @@ pub struct Settings {
     pub show_seller: bool,
     /// Puts back what was on the clipboard before we used it.
     pub restore_clipboard: bool,
+    /// Says for a moment over the game that the program runs.
+    pub ready_notice: bool,
     pub auto_update: bool,
     pub commands: Vec<Command>,
     /// How dangerous the user finds a map modifier, by `mark_key`.
@@ -337,6 +339,7 @@ impl Settings {
             private_league: String::new(),
             show_seller: true,
             restore_clipboard: false,
+            ready_notice: true,
             auto_update: true,
             commands: vec![Command::new("/hideout", "F5"), Command::new("/exit", "F9")],
             map_marks: BTreeMap::new(),
@@ -435,6 +438,7 @@ fn from_electron(text: &str) -> Option<Settings> {
     new.english = old["language"] == "en";
     new.global_site = old["useIntlSite"] == true;
     new.restore_clipboard = old["restoreClipboard"] == true;
+    new.ready_notice = old["showAttachNotification"] != false;
     if let Some(key) = old["overlayKey"].as_str().and_then(|key| key.parse().ok()) {
         new.toggle_key = key;
     }
@@ -646,7 +650,7 @@ mod tests {
 
     #[test]
     fn takes_over_the_old_settings() {
-        let old = r#"{"language":"ko","useIntlSite":true,"overlayKey":"Alt + F2","fontSize":22,"restoreClipboard":true,"leagueId":"Covens (PL123)",
+        let old = r#"{"language":"ko","useIntlSite":true,"overlayKey":"Alt + F2","fontSize":22,"restoreClipboard":true,"showAttachNotification":false,"leagueId":"Covens (PL123)",
             "commands":[{"text":"/hideout","hotkey":"F5","send":true},{"text":"@last ty","hotkey":null,"send":false},{"text":"/a","hotkey":"F5"}],
             "widgets":[{"wmType":"menu","anchor":{"pos":"tl","x":2.5,"y":9}},{"wmType":"stash-search","wmTitle":"Map rolling","wmWants":"show","anchor":{"pos":"br","x":43.5,"y":12.75},"enableHotkeys":true,"entries":[
                 {"id":1,"name":"RF","text":"\"!및.*감|력의 4\\d%\"","hotkey":"F3"},{"id":2,"name":"","text":"","hotkey":null}]},
@@ -657,6 +661,7 @@ mod tests {
         assert_eq!((new.price_key.to_string(), new.toggle_key.to_string()), ("Alt + E".into(), "Alt + F2".into()));
         assert_eq!((new.leagues["global PoE1"].as_str(), new.private_league.as_str()), ("Covens (PL123)", "Covens (PL123)"));
         assert_eq!((new.auto_close, new.pinned_key), (false, "Ctrl + Alt + D".parse().ok()));
+        assert!(!new.ready_notice && Settings::default().ready_notice);
         assert_eq!((new.show_seller, new.restore_clipboard, new.auto_update), (false, true, true));
         let commands: Vec<_> = new.commands.iter().map(|c| (c.text.as_str(), c.key.is_some(), c.send)).collect();
         assert_eq!(commands, [("/hideout", true, true), ("@last ty", false, false), ("/a", false, true)]);

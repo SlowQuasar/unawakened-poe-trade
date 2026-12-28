@@ -39,8 +39,9 @@ const WARNING: Color32 = Color32::from_rgb(232, 184, 74);
 pub struct Overlay {
     view: Shared,
     jobs: Sender<Job>,
-    /// Of PoE1 and of PoE2, whose currency looks different.
-    icons: Option<[[TextureHandle; 3]; 2]>,
+    /// Of the game they were loaded for.
+    icons: Option<(Option<core_types::Game>, Icons)>,
+    styled: bool,
     revision: u64,
     fields: Fields,
     board: Board,
@@ -122,29 +123,48 @@ fn wheel(ui: &Ui) -> f64 {
     })
 }
 
-fn load_icons(ctx: &egui::Context) -> [[TextureHandle; 3]; 2] {
-    let files: [[(&str, &[u8]); 3]; 2] = [
-        [
-            ("divine", include_bytes!("../assets/divine.png")),
-            ("chaos", include_bytes!("../assets/chaos.png")),
-            ("exalted", include_bytes!("../assets/exa.png")),
-        ],
-        [
-            ("divine", include_bytes!("../assets/divine2.png")),
-            ("chaos", include_bytes!("../assets/chaos2.png")),
-            ("exalted", include_bytes!("../assets/exa2.png")),
-        ],
-    ];
-    let load = |(name, bytes)| {
+/// The icons and names of all currency of one game, made by tools/currency-icons.py.
+struct Icons {
+    sheet: TextureHandle,
+    /// Id and Korean name, in the order of the sheet.
+    names: &'static str,
+}
+
+impl Icons {
+    const COLUMNS: usize = 16;
+    const SIZE: usize = 40;
+
+    fn load(ctx: &egui::Context, game: Option<core_types::Game>) -> Self {
+        let (bytes, names): (&[u8], _) = match game {
+            Some(core_types::Game::Poe2) => (include_bytes!("../assets/currency-poe2.png"), include_str!("../assets/currency-poe2.txt")),
+            _ => (include_bytes!("../assets/currency-poe1.png"), include_str!("../assets/currency-poe1.txt")),
+        };
         // The files are embedded 8-bit RGBA, checked by the tests.
-        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().expect("embedded icon");
-        let mut pixels = vec![0; reader.output_buffer_size().expect("embedded icon")];
-        let info = reader.next_frame(&mut pixels).expect("embedded icon");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().expect("embedded icons");
+        let mut pixels = vec![0; reader.output_buffer_size().expect("embedded icons")];
+        let info = reader.next_frame(&mut pixels).expect("embedded icons");
         let size = [info.width as usize, info.height as usize];
         let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels[..info.buffer_size()]);
-        ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
-    };
-    files.map(|game| game.map(load))
+        Self { sheet: ctx.load_texture("currency", image, egui::TextureOptions::LINEAR), names }
+    }
+
+    /// Where it is on the sheet, and its name.
+    fn find(&self, currency: &str) -> Option<(Rect, &'static str)> {
+        let (index, name) = self.names.lines().enumerate().find_map(|(index, line)| {
+            let (id, name) = line.split_once('\t')?;
+            (id == currency).then_some((index, name))
+        })?;
+        let at = vec2((index % Self::COLUMNS) as f32, (index / Self::COLUMNS) as f32) * Self::SIZE as f32;
+        let sheet = self.sheet.resolution_vec2();
+        Some((Rect::from_min_size((at / sheet).to_pos2(), egui::Vec2::splat(Self::SIZE as f32) / sheet), name))
+    }
+
+    fn name<'a>(&self, currency: &'a str) -> &'a str {
+        match self.find(currency) {
+            Some((_, name)) if t("ko", "en") == "ko" => name,
+            _ => currency,
+        }
+    }
 }
 
 /// Set once: nothing that blurs, fades or blinks, because every repaint is drawn by the CPU.
@@ -217,7 +237,7 @@ pub fn close_button(ui: &mut Ui) -> bool {
 }
 
 /// What a divine orb is worth, with smaller parts of it on hover.
-fn rate(ui: &mut Ui, rates: &Rates, icons: &[TextureHandle; 3]) {
+fn rate(ui: &mut Ui, rates: &Rates, icons: &Icons) {
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         coin(ui, "divine", 18.0, icons);
@@ -241,7 +261,7 @@ fn rate(ui: &mut Ui, rates: &Rates, icons: &[TextureHandle; 3]) {
 }
 
 /// Rate at the left, league in the middle, buttons at the right.
-fn header(ui: &mut Ui, view: &View, icons: &[TextureHandle; 3], picked: &mut Option<String>) {
+fn header(ui: &mut Ui, view: &View, icons: &Icons, picked: &mut Option<String>) {
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     ui.painter().rect_filled(bar, 0.0, BAR);
     let part = |left: f32, right: f32| Rect::from_min_max(pos2(left, bar.top()), pos2(right, bar.bottom()));
@@ -623,7 +643,7 @@ fn grouped(listings: &[Listing]) -> Vec<(&Listing, usize)> {
 
 /// The cheapest and the middle price stay visible while the list scrolls. The site sorts by value,
 /// so the middle row is right even when the currencies differ.
-fn summary(ui: &mut Ui, groups: &[(&Listing, usize)], icons: &[TextureHandle; 3]) {
+fn summary(ui: &mut Ui, groups: &[(&Listing, usize)], icons: &Icons) {
     ui.horizontal(|ui| {
         ui.set_min_height(28.0);
         let prices: Vec<_> = groups.iter().filter_map(|(listing, _)| listing.price.as_ref()).collect();
@@ -703,7 +723,7 @@ fn sparkline(ui: &mut Ui, graph: &[f64]) {
 }
 
 /// What other sites say about the price, before anything is searched.
-fn quote_row(ui: &mut Ui, view: &View, icons: &[TextureHandle; 3]) {
+fn quote_row(ui: &mut Ui, view: &View, icons: &Icons) {
     let prices = &view.prices;
     if prices.quote.is_none() && prices.related.is_empty() && view.prediction.is_none() {
         return;
@@ -823,7 +843,7 @@ fn market_menu(ui: &mut Ui, filters: &mut Filters) {
 }
 
 /// Returns true when the user asks for the item listings instead of the exchange.
-fn results(ui: &mut Ui, view: &View, icons: &[TextureHandle; 3]) -> bool {
+fn results(ui: &mut Ui, view: &View, icons: &Icons) -> bool {
     match &view.search {
         Search::Idle => {
             if view.filters.as_ref().is_some_and(|filters| !filters.auto_search()) {
@@ -844,7 +864,7 @@ fn results(ui: &mut Ui, view: &View, icons: &[TextureHandle; 3]) -> bool {
             scroll(ui, |ui| {
                 let mut index = 0;
                 for group in offers.chunk_by(|a, b| a.have_currency == b.have_currency) {
-                    title(ui, &format!("{} {}", currency_name(&group[0].have_currency), t("교환", "offers")));
+                    title(ui, &format!("{} {}", icons.name(&group[0].have_currency), t("교환", "offers")));
                     for offer in group {
                         offer_row(ui, index, offer, icons);
                         index += 1;
@@ -883,15 +903,15 @@ fn scroll(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn price(ui: &mut Ui, size: f32, amount: f64, currency: &str, icons: &[TextureHandle; 3]) {
+fn price(ui: &mut Ui, size: f32, amount: f64, currency: &str, icons: &Icons) {
     ui.label(RichText::new(short(amount)).font(bold(size)).color(Color32::WHITE));
     coin(ui, currency, 20.0, icons);
 }
 
-fn coin(ui: &mut Ui, currency: &str, size: f32, icons: &[TextureHandle; 3]) {
-    match icons.iter().find(|icon| icon.name() == currency) {
-        Some(icon) => ui.image((icon.id(), vec2(size, size))),
-        None => ui.add(egui::Label::new(currency_name(currency)).truncate()),
+fn coin(ui: &mut Ui, currency: &str, size: f32, icons: &Icons) {
+    match icons.find(currency) {
+        Some((part, _)) => ui.add(egui::Image::new((icons.sheet.id(), vec2(size, size))).uv(part)).on_hover_text(icons.name(currency)),
+        None => ui.add(egui::Label::new(currency).truncate()),
     };
 }
 
@@ -907,7 +927,7 @@ fn short(amount: f64) -> String {
     ((amount * scale).round() / scale).to_string()
 }
 
-fn offer_row(ui: &mut Ui, index: usize, offer: &Offer, icons: &[TextureHandle; 3]) {
+fn offer_row(ui: &mut Ui, index: usize, offer: &Offer, icons: &Icons) {
     let left = Layout::left_to_right(Align::Center);
     striped(ui, index, |ui| {
         cell(ui, 110.0, left, |ui| price(ui, 15.0, offer.have_amount / offer.want_amount, &offer.have_currency, icons));
@@ -932,7 +952,7 @@ fn listing_row(
     listing: &Listing,
     count: usize,
     columns: Columns,
-    icons: &[TextureHandle; 3],
+    icons: &Icons,
     now: i64,
 ) {
     let left = Layout::left_to_right(Align::Center);
@@ -984,28 +1004,6 @@ fn listing_row(
     }
 }
 
-/// Names for the common currencies; others keep the trade site's id.
-fn currency_name(id: &str) -> &str {
-    if t("ko", "en") == "en" {
-        return id;
-    }
-    match id {
-        "alch" => "연금술",
-        "divine" => "신성한 오브",
-        "chaos" => "카오스 오브",
-        "exalted" => "엑잘티드 오브",
-        "annul" => "소멸",
-        "aug" => "확장",
-        "chance" => "기회",
-        "fusing" => "연결",
-        "mirror" => "거울",
-        "regal" => "제왕",
-        "transmute" => "변환",
-        "vaal" => "바알",
-        id => id,
-    }
-}
-
 /// Age of an ISO 8601 UTC time such as "2026-01-31T05:06:07Z".
 fn ago(time: &str, now: i64) -> Option<String> {
     let part = |range: std::ops::Range<usize>| time.get(range)?.parse::<i64>().ok();
@@ -1046,7 +1044,7 @@ fn search_row(ui: &mut Ui, filters: &mut Filters, search: &Search, fields: &mut 
 
 impl Overlay {
     pub fn new(view: Shared, jobs: Sender<Job>) -> Self {
-        Self { view, jobs, icons: None, revision: 0, fields: Fields::default(), board: Board::default(), toggle: Default::default() }
+        Self { view, jobs, icons: None, styled: false, revision: 0, fields: Fields::default(), board: Board::default(), toggle: Default::default() }
     }
 
     /// The parts of the board that were drawn last.
@@ -1080,10 +1078,9 @@ impl Overlay {
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
-        let icons = self.icons.get_or_insert_with(|| {
+        if !std::mem::replace(&mut self.styled, true) {
             install_style(ui.ctx());
-            load_icons(ui.ctx())
-        });
+        }
         let fields = &mut self.fields;
         // Only acts when the value is new.
         ui.ctx().set_zoom_factor(settings::current().zoom as f32 / 100.0);
@@ -1097,7 +1094,10 @@ impl Overlay {
         let mut identified = None;
         let mut guard = self.view.lock().unwrap();
         let view = &mut *guard;
-        let icons = &icons[usize::from(view.game == Some(core_types::Game::Poe2))];
+        if self.icons.as_ref().is_none_or(|(game, _)| *game != view.game) {
+            self.icons = Some((view.game, Icons::load(ui.ctx(), view.game)));
+        }
+        let Some((_, icons)) = &self.icons else { return };
 
         let new_item = std::mem::replace(&mut self.revision, view.revision) != view.revision;
         if new_item {
@@ -1328,6 +1328,26 @@ mod tests {
     }
 
     #[test]
+    fn every_currency_has_an_icon() {
+        let ctx = egui::Context::default();
+        for (game, ids) in [
+            // What a seller can choose as the price on the trade site.
+            (Game::Poe1, "chaos exalted divine mirror blessed chrome gcp jewellers scour regret fusing chance alt alch regal vaal annul"),
+            (Game::Poe2, "aug transmute exalted regal chaos vaal alch divine annul mirror chance"),
+        ] {
+            let icons = Icons::load(&ctx, Some(game));
+            let [width, height] = icons.sheet.resolution();
+            assert_eq!((width, height % Icons::SIZE), (Icons::COLUMNS * Icons::SIZE, 0));
+            assert!(icons.names.lines().count() <= Icons::COLUMNS * height / Icons::SIZE);
+            for id in ids.split(' ') {
+                let (part, name) = icons.find(id).unwrap_or_else(|| panic!("{game:?} {id}"));
+                assert!(part.max.x <= 1.001 && part.max.y <= 1.001 && !name.is_empty());
+            }
+            assert!(icons.find("unknown").is_none());
+        }
+    }
+
+    #[test]
     fn the_league_is_picked_at_the_top() {
         let ctx = egui::Context::default();
         let view = loaded(Search::Idle);
@@ -1336,8 +1356,7 @@ mod tests {
             let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
             for events in [vec![Event::PointerMoved(at)], vec![], vec![button(true)], vec![button(false)], vec![], vec![]] {
                 frame(&ctx, events, |ui| {
-                    let icons = load_icons(ui.ctx());
-                    header(ui, &view, &icons[1], &mut picked);
+                    header(ui, &view, &Icons::load(ui.ctx(), view.game), &mut picked);
                 });
             }
             picked.clone()
@@ -1437,12 +1456,12 @@ mod tests {
         };
         for (name, game, data, file) in [
             ("rare", Game::Poe2, "data/poe2/ko", "poe2/rare-belt-rawhide.txt"),
-            ("unique", Game::Poe1, "../renderer/public/data/ko", "3.30-unique-corrupted-implicit-kaoms-primacy.txt"),
+            ("unique", Game::Poe1, "data/poe1/ko", "3.30-unique-corrupted-implicit-kaoms-primacy.txt"),
             ("gloves", Game::Poe2, "data/poe2/ko", "poe2/rare-gloves-armour.txt"),
-            ("axe", Game::Poe1, "../renderer/public/data/ko", "3.30-unique-axe-jack.txt"),
-            ("map", Game::Poe1, "../renderer/public/data/ko", "3.30-rare-map-atlas-drops.txt"),
-            ("blight", Game::Poe1, "../renderer/public/data/ko", "3.30-rare-blighted-map.txt"),
-            ("mace", Game::Poe1, "../renderer/public/data/ko", "3.30-rare-twohand-mace-unidentified-corrupted.txt"),
+            ("axe", Game::Poe1, "data/poe1/ko", "3.30-unique-axe-jack.txt"),
+            ("map", Game::Poe1, "data/poe1/ko", "3.30-rare-map-atlas-drops.txt"),
+            ("blight", Game::Poe1, "data/poe1/ko", "3.30-rare-blighted-map.txt"),
+            ("mace", Game::Poe1, "data/poe1/ko", "3.30-rare-twohand-mace-unidentified-corrupted.txt"),
             ("currency", Game::Poe2, "data/poe2/ko", "poe2/currency-gnawed-rib.txt"),
         ] {
             let mut overlay = load(game, data, file);

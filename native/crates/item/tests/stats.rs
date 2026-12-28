@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 const KO: &str = "../../../docs/analysis/samples/ko";
 const POE2: &str = "../../data/poe2/ko";
-const DATA: &str = "../../../renderer/public/data/ko";
+const DATA: &str = "../../data/poe1/ko";
 
 #[test]
 fn korean_poe2() {
@@ -86,7 +86,7 @@ fn korean_poe1() {
     assert!(stats.heap_bytes() < 300_000);
     let mut count = 0;
     let mut missing = Vec::new();
-    for dir in [KO, "../../../renderer/test/fixtures/ko"] {
+    for dir in [KO, "tests/fixtures/ko"] {
         for file in fs::read_dir(dir).unwrap() {
             let path = file.unwrap().path();
             if path.extension().is_none_or(|e| e != "txt") {
@@ -151,7 +151,7 @@ fn renderer_fixed_values_and_groups() {
 
 #[test]
 fn english_ranges_and_sums() {
-    let dir = Path::new("../../../renderer/public/data/en");
+    let dir = Path::new("../../data/poe1/en");
     let data = GameData::load(dir).unwrap();
     let stats = StatData::load(dir).unwrap();
     let raw = "Item Class: One Hand Swords
@@ -201,7 +201,7 @@ fn categories_come_from_the_data() {
             assert_eq!(item.trade_category(), Some(*expected), "{file}");
         }
     };
-    let poe1 = std::path::Path::new("../../../renderer/public/data/ko");
+    let poe1 = std::path::Path::new("../../data/poe1/ko");
     check(poe1, core_types::Game::Poe1, &[
         ("3.30-unique-amulet-ignomon.txt", "accessory.amulet"),
         ("rare-amulet-anointed-crafted.txt", "accessory.amulet"),

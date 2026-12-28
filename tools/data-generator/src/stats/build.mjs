@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
-import fnv1a from '../../../../renderer/node_modules/@sindresorhus/fnv1a/index.js';
+import fnv1a from './fnv1a.mjs';
 import { readSources } from './source.mjs';
 import { parseCsd, makeMatcher, uniqueMatchers, plainText } from './csd.mjs';
 import { readAreaMods, classifyArea } from './area-mods.mjs';
@@ -23,7 +23,7 @@ export function collisions(rows) {
   for (const stat of flatten(rows)) {
     for (const [kind, strings] of [['refs', [stat.ref]], ['matchers', stat.matchers.map(matcherKey)]]) {
       for (const string of strings) {
-        const hash = Number(fnv1a(string, { size: 32 }));
+        const hash = fnv1a(string);
         const previous = hashes[kind].get(hash);
         if (previous !== undefined && previous !== string) result.push({ kind, hash, strings: [previous, string] });
         hashes[kind].set(hash, string);

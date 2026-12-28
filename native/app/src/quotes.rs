@@ -163,7 +163,7 @@ fn related(own: &PriceKey, data: &GameData) -> Vec<(String, PriceKey)> {
         items: Vec<String>,
     }
     let entries: Vec<Entry> =
-        serde_json::from_str(include_str!("../../../renderer/public/data/item-drop.json")).unwrap_or_default();
+        serde_json::from_str(include_str!("../../data/poe1/item-drop.json")).unwrap_or_default();
     let is_own = |text: &String| read_key(text).as_ref() == Some(own);
     let Some(entry) = entries.into_iter().find(|entry| entry.query.iter().any(is_own)) else { return Vec::new() };
     entry
@@ -249,7 +249,7 @@ mod tests {
     #[test]
     fn names_items_like_the_price_site() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let folder = root.join("../renderer/public/data/ko");
+        let folder = root.join("data/poe1/ko");
         let data = GameData::load(&folder).unwrap();
         let stats = item::StatData::load(&folder).unwrap();
         let wanted = |text: &str| {

@@ -1,11 +1,14 @@
 name: Native version
 
+# master push: test and build only.
 # tag push native-v*: build the native version and publish it as a pre-release.
 # Pre-releases are never "latest", so no installed version updates to them.
 # tag push v<year>.<month>.<number>, such as v2026.12.1: the official release. It has the manifests of both versions, so that
 # installed Electron and native versions update to it.
 on:
   push:
+    branches:
+      - 'master'
     tags:
       - 'native-v*'
       - 'v20[0-9][0-9].*'
@@ -24,6 +27,7 @@ jobs:
       with:
         node-version: 24
     - name: Check version and notes
+      if: ${{ github.ref_type == 'tag' }}
       shell: pwsh
       run: |
         $version = (Select-String -Path native/app/Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
@@ -31,7 +35,7 @@ jobs:
         if (-not (Test-Path "release-notes/$env:GITHUB_REF_NAME.md")) { throw 'Write the Korean patch notes before tagging' }
     - run: cargo test --locked -p item -p trade
       working-directory: ./native
-    - run: node installer/package.mjs ${{ startsWith(github.ref_name, 'v') && '--electron-update' || '' }}
+    - run: node installer/package.mjs ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && '--electron-update' || '' }}
       working-directory: ./native
       env:
         NSIS_DIR: C:\Program Files (x86)\NSIS
@@ -40,7 +44,7 @@ jobs:
       env:
         NSIS_DIR: C:\Program Files (x86)\NSIS
     - name: Publish release
-      if: ${{ startsWith(github.ref_name, 'v') }}
+      if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
       shell: pwsh
       run: |
         Get-FileHash native/dist/*.exe -Algorithm SHA256 | Format-Table -AutoSize
@@ -51,7 +55,7 @@ jobs:
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     - name: Publish pre-release
-      if: ${{ startsWith(github.ref_name, 'native-v') }}
+      if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'native-v') }}
       shell: pwsh
       run: |
         Get-FileHash native/dist/*.exe -Algorithm SHA256 | Format-Table -AutoSize

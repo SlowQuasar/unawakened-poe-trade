@@ -1019,7 +1019,7 @@ pub mod tests {
     #[ignore = "asks poe.kakaogames.com whether it understands the PoE1 conditions"]
     fn live_poe1_conditions() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let data = root.join("../renderer/public/data/ko");
+        let data = root.join("data/poe1/ko");
         let names = item::GameData::load(&data).unwrap();
         let stats = item::StatData::load(&data).unwrap();
         let client = trade::Client::new(trade::KAKAO, core_types::Lang::Ko).unwrap();
@@ -1057,8 +1057,8 @@ pub mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let client = trade::Client::new(trade::GLOBAL, core_types::Lang::Ko).unwrap();
         for (game, data, file) in [
-            (Game::Poe1, "../renderer/public/data/ko", "3.30-unique-axe-jack.txt"),
-            (Game::Poe1, "../renderer/public/data/ko", "rare-amulet-anointed-crafted.txt"),
+            (Game::Poe1, "data/poe1/ko", "3.30-unique-axe-jack.txt"),
+            (Game::Poe1, "data/poe1/ko", "rare-amulet-anointed-crafted.txt"),
             (Game::Poe2, "data/poe2/ko", "poe2/rare-gloves-armour.txt"),
             (Game::Poe2, "data/poe2/ko", "poe2/rare-belt-rawhide.txt"),
         ] {
@@ -1150,7 +1150,7 @@ pub mod tests {
     #[test]
     fn poe1_specials() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let data = root.join("../renderer/public/data/ko");
+        let data = root.join("data/poe1/ko");
         let names = item::GameData::load(&data).unwrap();
         let stats = item::StatData::load(&data).unwrap();
         let filters = |text: &str| {
@@ -1237,7 +1237,7 @@ pub mod tests {
     fn samples() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         for (game, data, samples) in [
-            (Game::Poe1, "../renderer/public/data/ko", "../docs/analysis/samples/ko"),
+            (Game::Poe1, "data/poe1/ko", "../docs/analysis/samples/ko"),
             (Game::Poe2, "data/poe2/ko", "../docs/analysis/samples/ko/poe2"),
         ] {
             let names = item::GameData::load(&root.join(data)).unwrap();

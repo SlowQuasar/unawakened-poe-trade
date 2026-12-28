@@ -2,7 +2,7 @@
   "name": "unawakened-data-generator",
   "version": "0.0.0",
   "private": true,
-  "description": "Dev-only tool: extracts game data to build renderer/public/data/*.ndjson. Not shipped with the app.",
+  "description": "Dev-only tool: extracts game data to build native/data/poe1/*.ndjson. Not shipped with the app.",
   "type": "module",
   "engines": {
     "node": ">=22"

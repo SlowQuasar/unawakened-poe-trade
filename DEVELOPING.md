@@ -1,42 +1,38 @@
 # How this works
 
-There are 2 main parts of the app:
+The app is one native Windows program written in Rust, in [`native/`](./native).
 
-1. renderer: this is the HTML/Javascript-based UI rendered within the Electron container. This runs Vue.js, a React-like Javascript framework for rendering front-end.
-2. main: includes the main app (written in Electron). Handles keyboard shortcuts, brings up the UI and overlays.
+- `native/app`: the program: windows, hotkeys, overlay, settings, updates
+- `native/crates/item`: reads item texts
+- `native/crates/trade`: talks to the trade site and keeps its rate limits
+- `native/data`: item data of PoE1 and PoE2, carried inside the program
+- `native/installer`: makes the installer and the files of a release
+- `tools/data-generator`: makes the item data from the game files
+- `tools/currency-icons.py`: makes the currency icons
 
-Note that these 2 both depend on each other, and one cannot run without the other.
+Versions up to 3.30.14 were made with Electron. Their code is at the tag `v3.30.14`. They update to the
+native version with `latest.yml`, and the installer removes them, so keep both.
 
 # How to develop
 
-The most up-to-date instructions can always be derived from CI:
-
-[.github/workflows/main.yml](./.github/workflows/main.yml)
-
-Here's what that looks like as of 2026-08-01.
-
 ```shell
-cd renderer
-npm ci
-npm run dev
-
-# In a second shell
-cd main
-npm ci
-npm run dev
+cd native
+cargo test
+cargo run -p unawakened-native
 ```
 
 # How to build
 
-```shell
-cd renderer
-npm ci
-npm run build
+Needs Node.js and NSIS (`NSIS_DIR` is its folder).
 
-cd ../main
-npm ci
-npm run build
-# We want to sign with a distribution certificate to ensure other users can
-# install without errors
-CSC_NAME="Certificate name in Keychain" npm run package
+```shell
+cd native
+node installer/package.mjs --electron-update
+node installer/test.mjs
 ```
+
+# How to release
+
+1. Set the version in `native/app/Cargo.toml` to `<year>.<month>.<number>`.
+2. Write the Korean notes in `release-notes/v<version>.md`.
+3. Push the tag `v<version>`. [native.yml](./.github/workflows/native.yml) builds and publishes it.

@@ -4,7 +4,7 @@ use core_types::Game::{self, Poe1, Poe2};
 use item::{Equipment, ParsedItem};
 
 fn item(game: Game, corrupted: bool, quality: u32, equipment: Equipment) -> ParsedItem {
-    let data = item::GameData::load(std::path::Path::new("../../../renderer/public/data/en")).unwrap();
+    let data = item::GameData::load(std::path::Path::new("../../data/poe1/en")).unwrap();
     let mut item = item::parse("Item Class: Rings\nRarity: Rare\nTest\nGold Ring", Poe1, &data).unwrap();
     (item.game, item.corrupted, item.quality, item.equipment) = (game, corrupted, Some(quality), equipment);
     item
@@ -52,7 +52,7 @@ fn defences_match_the_trade_site() {
 
 #[test]
 fn reads_the_printed_numbers() {
-    let data = item::GameData::load(std::path::Path::new("../../../renderer/public/data/ko")).unwrap();
+    let data = item::GameData::load(std::path::Path::new("../../data/poe1/ko")).unwrap();
     let text = "아이템 종류: 양손 도끼\n아이템 희귀도: 희귀\n시험\n바알 도끼\n--------\n양손 도끼\n퀄리티: +12% (augmented)\n\
         물리 피해: 106-178 (augmented)\n원소 피해: 33-68 (augmented), 1-3 (augmented)\n카오스 피해: 73-165 (augmented)\n\
         치명타 확률: 5.70% (augmented)\n초당 공격 횟수: 1.15\n무기 범위: 1.3미터\n--------\n아이템 레벨: 80\n--------\n\

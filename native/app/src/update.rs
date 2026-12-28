@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
@@ -167,9 +168,13 @@ pub fn check() {
     });
 }
 
+/// Whether this is the first start of a new version.
+pub static UPDATED: AtomicBool = AtomicBool::new(false);
+
 /// Called once when the program starts.
 pub fn start() {
     if let Ok(program) = std::env::current_exe() {
+        UPDATED.store(beside(&program, "old").exists(), Ordering::Release);
         let _ = std::fs::remove_file(beside(&program, "old"));
         let _ = std::fs::remove_file(beside(&program, "new"));
     }

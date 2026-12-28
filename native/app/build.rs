@@ -1,6 +1,6 @@
 use std::path::Path;
 
-const ICON: &str = "../../main/build/icons/icon.ico";
+const ICON: &str = "assets/icon.ico";
 
 /// One entry of a .res file, the format the linker takes. Kinds and names are numbers.
 fn resource(out: &mut Vec<u8>, kind: u16, name: u16, data: &[u8]) {

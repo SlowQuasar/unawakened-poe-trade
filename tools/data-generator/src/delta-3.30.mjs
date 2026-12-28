@@ -94,7 +94,7 @@ try {
     ));
     const originals = {}, existing = {};
     for (const lang of ['en', 'ko']) {
-      originals[lang] = await read(`renderer/public/data/${lang}/items.ndjson`);
+      originals[lang] = await read(`native/data/poe1/${lang}/items.ndjson`);
       const text = originals[lang].toString('utf8');
       if (!text.endsWith('\n')) throw new Error(`${lang}: expected final newline`);
       existing[lang] = new Set(text.trimEnd().split('\n').map(line => JSON.parse(line).refName));
@@ -128,15 +128,15 @@ try {
     }
     if (!await ggpk.unchanged()) throw new Error('GGPK changed before append');
     for (const lang of ['en', 'ko']) {
-      const path = `renderer/public/data/${lang}/items.ndjson`;
+      const path = `native/data/poe1/${lang}/items.ndjson`;
       if (!(await read(path)).equals(originals[lang])) throw new Error(`${lang}: concurrent modification`);
     }
     for (const lang of ['en', 'ko']) {
-      if (additions.length) await appendFile(root + `renderer/public/data/${lang}/items.ndjson`, additions.map(b => JSON.stringify(b.records[lang])).join('\n') + '\n');
+      if (additions.length) await appendFile(root + `native/data/poe1/${lang}/items.ndjson`, additions.map(b => JSON.stringify(b.records[lang])).join('\n') + '\n');
     }
     const verification = {};
     for (const lang of ['en', 'ko']) {
-      const after = await read(`renderer/public/data/${lang}/items.ndjson`);
+      const after = await read(`native/data/poe1/${lang}/items.ndjson`);
       if (!after.subarray(0, originals[lang].length).equals(originals[lang])) throw new Error('Original bytes changed');
       verification[lang] = { originalBytes: originals[lang].length, originalSha256: sha(originals[lang]), finalSha256: sha(after), addedRows: additions.length };
     }

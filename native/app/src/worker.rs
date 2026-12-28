@@ -718,7 +718,7 @@ mod tests {
     #[test]
     #[ignore = "one live request to poe.ninja"]
     fn live_prices() {
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../renderer/public/data/ko");
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/poe1/ko");
         let data = GameData::load(&folder).unwrap();
         let name = data.by_ref("ITEM", "Sacrifice at Dawn").unwrap().name.to_string();
         let text = format!("아이템 종류: 지도 조각\n아이템 희귀도: 일반\n{name}");

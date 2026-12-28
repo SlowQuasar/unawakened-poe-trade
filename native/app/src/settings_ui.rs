@@ -434,6 +434,7 @@ impl Screen {
         field(ui, t("화면 크기", "Window size"), |ui| stepper(ui, &mut draft.zoom, 10, ZOOMS));
         ui.checkbox(&mut draft.restore_clipboard, t("클립보드 복원", "Restore the clipboard"));
         hint(ui, t("가격 확인이나 채팅 명령을 쓴 뒤 원래 복사해 둔 글을 되돌립니다.", "Puts back the text you had copied before a price check or a chat command."));
+        ui.checkbox(&mut draft.ready_notice, t("게임 창을 찾으면 화면에 잠깐 알림 표시", "Show a short notice when the game window is found"));
     }
 
     fn maps(&mut self, ui: &mut Ui) {

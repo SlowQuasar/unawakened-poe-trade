@@ -13,6 +13,8 @@ import { notices } from './notices.mjs';
 const native = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.dirname(native);
 const dist = path.join(native, 'dist');
+/// The last version made with Electron.
+const ELECTRON = '3.30.14';
 
 /// NSIS as electron-builder downloads it, or the one of NSIS_DIR.
 export function makensis() {
@@ -33,16 +35,15 @@ export function compile(defines) {
 }
 
 export const common = {
-  ICON: path.join(root, 'main/build/icons/icon.ico'),
+  ICON: path.join(native, 'app/assets/icon.ico'),
   LICENSE: path.join(root, 'LICENSE')
 };
 
 function main() {
   const version = /^version = "(\d+\.\d+\.\d+)"$/m.exec(readFileSync(path.join(native, 'app/Cargo.toml'), 'utf8'))[1];
-  const electron = JSON.parse(readFileSync(path.join(root, 'main/package.json'), 'utf8')).version;
   const forElectron = process.argv.includes('--electron-update');
-  const newer = version.localeCompare(electron, 'en', { numeric: true }) > 0;
-  if (forElectron && !newer) throw new Error(`Electron versions only update to something above ${electron}, this is ${version}`);
+  const newer = version.localeCompare(ELECTRON, 'en', { numeric: true }) > 0;
+  if (forElectron && !newer) throw new Error(`Electron versions only update to something above ${ELECTRON}, this is ${version}`);
 
   const target = path.join(native, 'target-rel');
   // The program keeps the places of its sources for messages; those would show the user's name.

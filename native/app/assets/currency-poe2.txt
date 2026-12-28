@@ -1,0 +1,39 @@
+wisdom	감정 주문서
+transmute	진화의 오브
+greater-orb-of-transmutation	상위 진화의 오브
+perfect-orb-of-transmutation	완벽한 진화의 오브
+aug	확장의 오브
+greater-orb-of-augmentation	상위 확장의 오브
+perfect-orb-of-augmentation	완벽한 확장의 오브
+chance	기회의 오브
+alch	연금술의 오브
+chaos	카오스 오브
+greater-chaos-orb	상위 카오스 오브
+perfect-chaos-orb	완벽한 카오스 오브
+vaal	바알 오브
+regal	제왕의 오브
+greater-regal-orb	상위 제왕의 오브
+perfect-regal-orb	완벽한 제왕의 오브
+exalted	엑잘티드 오브
+greater-exalted-orb	상위 엑잘티드 오브
+perfect-exalted-orb	완벽한 엑잘티드 오브
+divine	신성한 오브
+annul	소멸의 오브
+artificers	숙련공의 오브
+fracturing-orb	분열의 오브
+mirror	칼란드라의 거울
+hinekoras-lock	히네코라의 머리카락
+cryptic-key	난해한 열쇠
+mark-of-silas	실라스의 징표
+lesser-jewellers-orb	하위 쥬얼러 오브
+greater-jewellers-orb	상위 쥬얼러 오브
+perfect-jewellers-orb	완벽한 쥬얼러 오브
+scrap	방어구 장인의 고철
+whetstone	대장장이의 숫돌
+etcher	신비학자의 식각기
+bauble	유리직공의 방울
+gcp	세공사의 프리즘
+transmutation-shard	진화의 파편
+chance-shard	기회의 파편
+regal-shard	제왕의 파편
+artificers-shard	숙련공의 파편

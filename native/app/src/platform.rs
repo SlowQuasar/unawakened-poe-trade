@@ -9,7 +9,11 @@ use std::time::{Duration, Instant};
 
 use core_types::Game;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{ClientToScreen, CombineRgn, CreateRectRgn, CreateSolidBrush, DeleteObject, RGN_OR, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CombineRgn, CreateFontW, CreateRectRgn, CreateSolidBrush,
+    DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DeleteObject, DrawTextW, EndPaint, FrameRect, InvalidateRect,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, RGN_OR, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
@@ -101,6 +105,8 @@ struct State {
     follow: Option<bool>,
     /// Tints the game behind the board. A click on it goes back to the game.
     tint: Option<HWND>,
+    /// Says for a moment that the program runs.
+    notice: Option<HWND>,
 }
 
 thread_local! {
@@ -253,6 +259,7 @@ unsafe fn run(events: Sender<Event>) {
             wheel: None,
             follow: None,
             tint: None,
+            notice: None,
         }));
 
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -279,7 +286,7 @@ unsafe fn run(events: Sender<Event>) {
         )
         .expect("cannot create the control window");
         CONTROL.store(control.0 as isize, Ordering::Release);
-        STATE.with_borrow_mut(|s| s.as_mut().map(|state| state.tint = create_tint(instance)));
+        STATE.with_borrow_mut(|s| s.as_mut().map(|state| (state.tint, state.notice) = (create_tint(instance), create_notice(instance))));
 
         let mut tray = tray_data(control);
         let _ = Shell_NotifyIconW(NIM_ADD, &tray);
@@ -335,6 +342,104 @@ unsafe extern "system" fn tint_proc(window: HWND, msg: u32, wparam: WPARAM, lpar
             return LRESULT(0);
         }
         DefWindowProcW(window, msg, wparam, lparam)
+    }
+}
+
+const NOTICE_TIME: u32 = 2500;
+
+/// The mouse goes through it to the game.
+unsafe fn create_notice(instance: HINSTANCE) -> Option<HWND> {
+    unsafe {
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(notice_proc),
+            hInstance: instance,
+            lpszClassName: w!("UnawakenedNotice"),
+            hbrBackground: CreateSolidBrush(COLORREF(0x48_37_2D)),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+        let notice = CreateWindowExW(style, class.lpszClassName, None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None).ok()?;
+        SetLayeredWindowAttributes(notice, COLORREF(0), 240, LWA_ALPHA).ok()?;
+        Some(notice)
+    }
+}
+
+/// Where the Electron version had it: in the middle, a fifth above the lower edge.
+fn notice_rect(game: RECT, scale: f32) -> (i32, i32, i32, i32) {
+    let (width, height) = ((340.0 * scale) as i32, (64.0 * scale) as i32);
+    let width = width.min(game.right - game.left);
+    let bottom = game.bottom - (game.bottom - game.top) / 5;
+    ((game.left + game.right - width) / 2, bottom - height, width, height)
+}
+
+unsafe fn show_notice(state: &State, game: HWND) {
+    unsafe {
+        let (Some(notice), Some(area)) = (state.notice, client_area(game)) else { return };
+        if !settings::with(|settings| settings.ready_notice) {
+            return;
+        }
+        // First to the right screen, whose scale counts.
+        let _ = SetWindowPos(notice, None, area.left, area.top, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER);
+        let (x, y, width, height) = notice_rect(area, notice_scale(notice));
+        let _ = SetWindowPos(notice, Some(HWND_TOPMOST), x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = InvalidateRect(Some(notice), None, true);
+        SetTimer(Some(notice), 1, NOTICE_TIME, None);
+    }
+}
+
+fn notice_scale(notice: HWND) -> f32 {
+    dpi_scale(notice) * settings::current().zoom as f32 / 100.0
+}
+
+unsafe extern "system" fn notice_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_TIMER => {
+                let _ = KillTimer(Some(window), 1);
+                let _ = ShowWindow(window, SW_HIDE);
+                // Said once; the next game window only hears that the program runs.
+                crate::update::UPDATED.store(false, Ordering::Release);
+            }
+            WM_PAINT => paint_notice(window),
+            _ => return DefWindowProcW(window, msg, wparam, lparam),
+        }
+        LRESULT(0)
+    }
+}
+
+unsafe fn paint_notice(window: HWND) {
+    unsafe {
+        let mut paint = PAINTSTRUCT::default();
+        let dc = BeginPaint(window, &mut paint);
+        let scale = notice_scale(window);
+        let size = |value: f32| (value * scale) as i32;
+        let mut area = RECT::default();
+        let _ = GetClientRect(window, &mut area);
+        let edge = CreateSolidBrush(COLORREF(0x68_55_4A));
+        FrameRect(dc, &area, edge);
+        let _ = DeleteObject(edge.into());
+        let icon = size(36.0);
+        if let Ok(image) = LoadImageW(GetModuleHandleW(None).ok().map(Into::into), PCWSTR(1 as _), IMAGE_ICON, icon, icon, LR_DEFAULTCOLOR) {
+            let _ = DrawIconEx(dc, size(14.0), size(14.0), HICON(image.0), icon, icon, 0, None, DI_NORMAL);
+            let _ = DestroyIcon(HICON(image.0));
+        }
+        SetBkMode(dc, TRANSPARENT);
+        let text = match crate::update::UPDATED.load(Ordering::Acquire) {
+            true => t("새 버전을 적용했습니다. 실행 중입니다.", "The new version is ready and running."),
+            false => t("적용되었습니다. 실행 중입니다.", "Ready and running."),
+        };
+        let title = format!("Unawakened PoE Trade {}", crate::update::VERSION);
+        for (text, top, height, weight, color) in [(title.as_str(), 11.0, 16.0, 700, 0xFC_FA_F7), (text, 34.0, 14.0, 400, 0xE0_D5_CB)] {
+            let font = CreateFontW(-size(height), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Malgun Gothic"));
+            let before = SelectObject(dc, font.into());
+            SetTextColor(dc, COLORREF(color));
+            let mut line = RECT { left: size(62.0), top: size(top), right: area.right - size(8.0), bottom: area.bottom };
+            DrawTextW(dc, &mut text.encode_utf16().collect::<Vec<_>>(), &mut line, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            SelectObject(dc, before);
+            let _ = DeleteObject(font.into());
+        }
+        let _ = EndPaint(window, &paint);
     }
 }
 
@@ -417,6 +522,9 @@ unsafe fn update_foreground() {
             let active = detected.map(|game| (game, foreground));
 
             if let Some((game, window)) = active {
+                if state.game_window != Some(window) {
+                    show_notice(state, window);
+                }
                 state.game_window = Some(window);
                 GAME.store(window.0 as isize, Ordering::Release);
                 if state.last_game != Some(game) {
@@ -435,6 +543,9 @@ unsafe fn update_foreground() {
             }
             if active.is_none() && !is_overlay {
                 set_visible(state, false);
+                if let Some(notice) = state.notice {
+                    let _ = ShowWindow(notice, SW_HIDE);
+                }
             }
         });
     }
@@ -898,6 +1009,14 @@ mod tests {
         assert_eq!(left, 100 + 666);
         let (right, _, width, height) = overlay_rect(GAME, POINT { x: 1900, y: 500 }, 1.0);
         assert_eq!((right, width, height), (2020 - 666 - 460, 460, 1080));
+    }
+
+    #[test]
+    fn the_notice_is_in_the_middle_of_the_game() {
+        let (x, y, width, height) = notice_rect(GAME, 1.0);
+        assert_eq!((x + width / 2, y + height), (1060, 1130 - 216));
+        let small = RECT { left: 0, top: 0, right: 200, bottom: 400 };
+        assert_eq!(notice_rect(small, 2.0).2, 200);
     }
 
     #[test]
