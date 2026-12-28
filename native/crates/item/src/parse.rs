@@ -40,6 +40,8 @@ pub struct ParsedItem {
     pub ref_name: String,
     pub trade_disc: Option<String>,
     pub unique_base: Option<String>,
+    /// Category of the base in the data file's words, such as "Belt".
+    pub category: Option<&'static str>,
     pub item_level: Option<u32>,
     pub quality: Option<u32>,
     pub stack_size: Option<(u32, u32)>,
@@ -49,6 +51,12 @@ pub struct ParsedItem {
     pub unidentified: bool,
     pub mirrored: bool,
     pub modifiers: Vec<Modifier>,
+}
+impl ParsedItem {
+    /// The trade site's category id, such as "accessory.belt".
+    pub fn trade_category(&self) -> Option<&'static str> {
+        crate::category::trade_id(self.game, self.category?)
+    }
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum ParseError {
@@ -135,6 +143,9 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
     if class.is_none() && rarity != Some(Gem) {
         return Err(ParseError::MissingClass);
     }
+    if let [line] = head && Some(*line) == d.key("CANNOT_USE_ITEM") {
+        head = sections.next().unwrap_or_default();
+    }
     let (name, base) = match head {
         [n] => (*n, *n),
         [n, b] => (*n, *b),
@@ -149,6 +160,7 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
         ref_name: String::new(),
         trade_disc: None,
         unique_base: None,
+        category: None,
         item_level: None,
         quality: None,
         stack_size: None,
@@ -257,10 +269,11 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
     } else {
         &item.base_type
     };
-    let base_ref = d
+    let base_record = d
         .lookup(&item.base_type)
-        .find(|r| &*r.namespace == "ITEM")
-        .map(|r| &*r.ref_name);
+        .find(|r| &*r.namespace == if rarity == Some(Gem) { "GEM" } else { "ITEM" });
+    let base_ref = base_record.map(|r| &*r.ref_name);
+    item.category = base_record.and_then(|r| r.category);
     if let Some(r) = d
         .lookup(query)
         .filter(|r| &*r.namespace == ns)

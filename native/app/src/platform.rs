@@ -31,6 +31,7 @@ pub enum Event {
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW_OVERLAY: u32 = WM_APP + 2;
 const WM_HIDE_OVERLAY: u32 = WM_APP + 3;
+const WM_FOCUS_OVERLAY: u32 = WM_APP + 4;
 
 const HK_PRICE: i32 = 1;
 const HK_TOGGLE: i32 = 2;
@@ -93,6 +94,11 @@ pub fn show_overlay() {
 
 pub fn hide_overlay() {
     post(WM_HIDE_OVERLAY);
+}
+
+/// Takes the keyboard from the game, for typing into a field.
+pub fn focus_overlay() {
+    post(WM_FOCUS_OVERLAY);
 }
 
 pub fn spawn(events: Sender<Event>) {
@@ -288,6 +294,15 @@ unsafe fn set_focusable(overlay: HWND, on: bool) {
     }
 }
 
+unsafe fn take_focus() {
+    unsafe {
+        if let Some(overlay) = hwnd(&OVERLAY) {
+            set_focusable(overlay, true);
+            let _ = SetForegroundWindow(overlay);
+        }
+    }
+}
+
 fn dpi_scale(window: HWND) -> f32 {
     unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window).max(96) as f32 / 96.0 }
 }
@@ -333,6 +348,7 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 }
             }),
             WM_HIDE_OVERLAY => close_overlay(),
+            WM_FOCUS_OVERLAY if overlay_visible() => take_focus(),
             WM_TRAY if matches!(lparam.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP) => tray_menu(window),
             WM_DESTROY => PostQuitMessage(0),
             _ => return DefWindowProcW(window, msg, wparam, lparam),
@@ -376,11 +392,7 @@ unsafe fn on_hotkey(id: i32) {
                         set_visible(state, true);
                     }
                 });
-                if let Some(overlay) = hwnd(&OVERLAY) {
-                    set_focusable(overlay, true);
-                    // Not inside the borrow: this fires `on_foreground`.
-                    let _ = SetForegroundWindow(overlay);
-                }
+                take_focus();
             }
             _ => {}
         }

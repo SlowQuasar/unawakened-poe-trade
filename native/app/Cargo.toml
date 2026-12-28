@@ -13,8 +13,10 @@ admin = []
 core-types = { path = "../crates/core" }
 item = { path = "../crates/item" }
 trade = { path = "../crates/trade" }
-eframe = { version = "0.38", default-features = false, features = ["glow"] }
-raw-window-handle = "0.6"
+egui = { version = "0.38", default-features = false }
+egui-winit = { version = "0.38", default-features = false }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+png = "0.18"
 
 [dependencies.windows]
 version = "0.62"

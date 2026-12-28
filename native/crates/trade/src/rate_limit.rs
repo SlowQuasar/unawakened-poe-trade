@@ -25,6 +25,7 @@ pub(crate) enum Endpoint {
     Search,
     Fetch,
     Leagues,
+    Exchange,
 }
 
 struct Window {
@@ -170,7 +171,7 @@ impl Budget {
 }
 
 #[derive(Default)]
-pub(crate) struct Limits(Mutex<[Budget; 3]>);
+pub(crate) struct Limits(Mutex<[Budget; 4]>);
 impl Limits {
     pub(crate) fn reserve(&self, endpoint: Endpoint, clock: &impl Clock) -> Result<(), Error> {
         loop {

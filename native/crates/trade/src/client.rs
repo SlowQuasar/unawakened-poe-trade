@@ -30,9 +30,26 @@ pub struct Query {
     pub base_type: Option<String>,
     pub discriminator: Option<String>,
     pub online_only: bool,
+    pub stats: Vec<core_types::StatFilter>,
+    pub filters: ItemFilters,
+}
+/// Item conditions other than stats. `None` leaves a condition out.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct ItemFilters {
+    pub item_level: (Option<u32>, Option<u32>),
+    pub quality: (Option<u32>, Option<u32>),
+    pub gem_level: (Option<u32>, Option<u32>),
+    pub map_tier: (Option<u32>, Option<u32>),
+    pub corrupted: Option<bool>,
+    pub mirrored: Option<bool>,
+    pub identified: Option<bool>,
+    /// The trade site's category id, such as "accessory.belt".
+    pub category: Option<String>,
+    /// Leave uniques out, for pricing a magic or rare item.
+    pub nonunique: bool,
 }
 impl Query {
-    fn body(&self) -> String {
+    fn body(&self, game: Game) -> String {
         let mut body = json!({"query":{"status":{"option":if self.online_only{"available"}else{"any"}}},"sort":{"price":"asc"}});
         for (key, value) in [("name", &self.name), ("type", &self.base_type)] {
             if let Some(value) = value {
@@ -42,7 +59,73 @@ impl Query {
                 };
             }
         }
+        let mut single = Vec::new();
+        let mut groups = Vec::new();
+        for stat in &self.stats {
+            let (min, max) = if stat.inverted {
+                (stat.max.map(|x| -x), stat.min.map(|x| -x))
+            } else {
+                (stat.min, stat.max)
+            };
+            let mut value = json!({});
+            for (key, bound) in [("min", min), ("max", max)] {
+                if let Some(n) = bound {
+                    value[key] = if n == 0.0 { json!(0) } else { json!(n) };
+                }
+            }
+            let filter = |id: &String| json!({"id":id,"value":value});
+            match stat.trade_ids.as_slice() {
+                [] => continue,
+                [id] => single.push(filter(id)),
+                ids => groups.push(json!({
+                    "type":"count", "value":{"min":1},
+                    "filters":ids.iter().map(filter).collect::<Vec<_>>()
+                })),
+            }
+        }
+        if !single.is_empty() {
+            groups.insert(0, json!({"type":"and","filters":single}));
+        }
+        if !groups.is_empty() {
+            body["query"]["stats"] = Value::Array(groups);
+        }
+        self.filters.apply(game, &mut body["query"]);
         body.to_string()
+    }
+}
+impl ItemFilters {
+    fn apply(&self, game: Game, query: &mut Value) {
+        let base = match game {
+            Game::Poe1 => "misc_filters",
+            Game::Poe2 => "type_filters",
+        };
+        for (group, key, (min, max)) in [
+            (base, "ilvl", self.item_level),
+            (base, "quality", self.quality),
+            ("misc_filters", "gem_level", self.gem_level),
+            ("map_filters", "map_tier", self.map_tier),
+        ] {
+            for (bound, n) in [("min", min), ("max", max)] {
+                if let Some(n) = n {
+                    query["filters"][group]["filters"][key][bound] = json!(n);
+                }
+            }
+        }
+        let rarity = self.nonunique.then_some("nonunique");
+        for (key, option) in [("category", self.category.as_deref()), ("rarity", rarity)] {
+            if let Some(option) = option {
+                query["filters"]["type_filters"]["filters"][key] = json!({"option":option});
+            }
+        }
+        for (key, flag) in [
+            ("corrupted", self.corrupted),
+            ("mirrored", self.mirrored),
+            ("identified", self.identified),
+        ] {
+            if let Some(flag) = flag {
+                query["filters"]["misc_filters"]["filters"][key] = json!({"option":flag.to_string()});
+            }
+        }
     }
 }
 #[derive(Debug, Deserialize)]
@@ -71,31 +154,62 @@ pub struct Listing {
     pub indexed: String,
     pub item_level: Option<u32>,
     pub stack: u32,
+    pub name: Option<String>,
+    pub type_line: Option<String>,
+    pub mods: Vec<String>,
+    pub online: Option<bool>,
+    pub instant_buyout: bool,
 }
 #[derive(Deserialize)]
 struct Row {
+    #[serde(default)]
+    id: String,
     listing: Info,
     item: Item,
 }
 #[derive(Deserialize)]
 struct Info {
     account: Account,
+    fee: Option<f64>,
     indexed: String,
     price: Option<Price>,
 }
 #[derive(Deserialize)]
 struct Account {
+    online: Option<Value>,
     name: String,
 }
 #[derive(Deserialize)]
 struct Item {
+    name: Option<String>,
+    #[serde(rename = "typeLine")]
+    type_line: Option<String>,
+    #[serde(flatten)]
+    fields: serde_json::Map<String, Value>,
     ilvl: Option<u32>,
     #[serde(rename = "stackSize")]
     stack: Option<u32>,
 }
 impl From<Row> for Listing {
     fn from(row: Row) -> Self {
+        let mut mods = Vec::new();
+        for key in [
+            "enchantMods", "runeMods", "implicitMods", "fracturedMods", "explicitMods",
+            "craftedMods", "desecratedMods", "mutatedMods", "pseudoMods", "veiledMods",
+            "scourgeMods", "crucibleMods", "utilityMods",
+        ] {
+            if let Some(Value::Array(lines)) = row.item.fields.get(key) {
+                mods.extend(lines.iter().filter_map(|line| {
+                    line.as_str().or_else(|| line["description"].as_str()).map(String::from)
+                }));
+            }
+        }
         Self {
+            name: row.item.name,
+            type_line: row.item.type_line,
+            mods,
+            instant_buyout: row.listing.fee.is_some(),
+            online: row.listing.account.online.map(|v| v.as_bool().unwrap_or(true)),
             price: row.listing.price,
             account: row.listing.account.name,
             indexed: row.listing.indexed,
@@ -126,6 +240,42 @@ struct Entry {
     time: Instant,
     data: Vec<u8>,
 }
+#[derive(Debug, Deserialize)]
+pub struct StaticItem {
+    pub id: String,
+    pub text: String,
+    pub image: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Offer {
+    pub have_currency: String,
+    pub have_amount: f64,
+    pub want_amount: f64,
+    pub stock: u64,
+    pub account: String,
+}
+
+#[derive(Deserialize)]
+struct ExchangeRow {
+    listing: ExchangeListing,
+}
+#[derive(Deserialize)]
+struct ExchangeListing {
+    account: Account,
+    offers: Vec<Pair>,
+}
+#[derive(Deserialize)]
+struct Pair {
+    exchange: Price,
+    item: Stock,
+}
+#[derive(Deserialize)]
+struct Stock {
+    amount: f64,
+    stock: u64,
+}
+
 pub struct Client {
     host: &'static str,
     lang: Lang,
@@ -161,13 +311,76 @@ impl Client {
         }
         Ok(data.result)
     }
+    pub fn static_items(&self, game: Game) -> Result<Vec<StaticItem>, Error> {
+        #[derive(Deserialize)]
+        struct Group {
+            entries: Vec<StaticItem>,
+        }
+        let data: Results<Group> = self.request(game, Endpoint::Leagues, "data/static", None)?;
+        Ok(data.result.into_iter().flat_map(|g| g.entries).collect())
+    }
+
+    pub fn exchange(
+        &self,
+        game: Game,
+        league: &str,
+        want_tag: &str,
+        have: &[&str],
+    ) -> Result<Vec<Offer>, Error> {
+        #[derive(Deserialize)]
+        struct Exchange {
+            result: Rows,
+        }
+        /// The server writes "no offers" as an empty list instead of an empty object.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Rows {
+            Some(std::collections::BTreeMap<String, ExchangeRow>),
+            None([(); 0]),
+        }
+        let realm = if game == Game::Poe2 { "poe2/" } else { "" };
+        let body = json!({
+            "engine":"new",
+            "query":{"status":{"option":"online"},"have":have,"want":[want_tag]},
+            "sort":{"have":"asc"}
+        });
+        let data: Exchange = self.request(
+            game,
+            Endpoint::Exchange,
+            &format!("exchange/{realm}{}", encode(league)),
+            Some(body.to_string()),
+        )?;
+        let mut offers = Vec::new();
+        let rows = match data.result {
+            Rows::Some(rows) => rows,
+            Rows::None([]) => return Ok(offers),
+        };
+        for row in rows.into_values() {
+            let [pair] = row.listing.offers.as_slice() else { continue };
+            if have.contains(&pair.exchange.currency.as_str()) {
+                offers.push(Offer {
+                    have_currency: pair.exchange.currency.clone(),
+                    have_amount: pair.exchange.amount,
+                    want_amount: pair.item.amount,
+                    stock: pair.item.stock,
+                    account: row.listing.account.name,
+                });
+            }
+        }
+        let rank = |o: &Offer| have.iter().position(|&tag| tag == o.have_currency);
+        offers.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| {
+            (a.have_amount / a.want_amount).total_cmp(&(b.have_amount / b.want_amount))
+        }));
+        Ok(offers)
+    }
+
     pub fn search(&self, game: Game, league: &str, query: &Query) -> Result<SearchResult, Error> {
         let realm = if game == Game::Poe2 { "poe2/" } else { "" };
         self.request(
             game,
             Endpoint::Search,
             &format!("search/{realm}{}", encode(league)),
-            Some(query.body()),
+            Some(query.body(game)),
         )
     }
     pub fn fetch(
@@ -182,18 +395,20 @@ impl Client {
         if ids.len() > 10 {
             return Err(Error::Parse("fetch accepts at most ten ids".into()));
         }
-        let ids = ids
+        let encoded = ids
             .iter()
             .map(|id| encode(id))
             .collect::<Vec<_>>()
             .join(",");
-        let data: Results<Option<Listing>> = self.request(
+        let data: Results<Option<Row>> = self.request(
             game,
             Endpoint::Fetch,
-            &format!("fetch/{ids}?query={}", encode(search_id)),
+            &format!("fetch/{encoded}?query={}", encode(search_id)),
             None,
         )?;
-        Ok(data.result.into_iter().flatten().collect())
+        let mut rows: Vec<_> = data.result.into_iter().flatten().collect();
+        rows.sort_by_key(|row| ids.iter().position(|id| id == &row.id).unwrap_or(ids.len()));
+        Ok(rows.into_iter().map(Listing::from).collect())
     }
     fn request<T: DeserializeOwned>(
         &self,
@@ -251,7 +466,7 @@ impl Client {
             .read_to_vec()
             .map_err(|e| Error::Network(e.to_string()))?;
         let parsed = parse(&data)?;
-        if endpoint != Endpoint::Leagues && data.len() <= 1024 * 1024 {
+        if path == "data/static" || (endpoint != Endpoint::Leagues && data.len() <= 1024 * 1024) {
             let mut cache = self.cache.lock().unwrap();
             if cache.len() == 64 {
                 cache.pop_front();
@@ -280,7 +495,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            parse::<Value>(q.body().as_bytes()).unwrap(),
+            parse::<Value>(q.body(Game::Poe1).as_bytes()).unwrap(),
             json!({"query":{"status":{"option":"available"},"type":{"option":"Map","discriminator":"x"}},"sort":{"price":"asc"}})
         );
     }
@@ -312,11 +527,24 @@ mod tests {
     fn kakao_standard() -> Result<(), Error> {
         let c = Client::new(KAKAO, Lang::Ko)?;
         let game = Game::Poe2;
-        assert!(c.leagues(game)?.iter().any(|l| l.id == "Standard"));
+        let leagues = c.leagues(game)?;
+        assert!(leagues.iter().any(|l| l.id == "Standard"));
         let s = c.search(
             game,
             "Standard",
             &Query {
+                base_type: Some("사파이어 반지".into()),
+                stats: vec![core_types::StatFilter {
+                    trade_ids: vec!["explicit.stat_3299347043".into()],
+                    min: Some(50.0),
+                    max: None,
+                    inverted: false,
+                }],
+                filters: ItemFilters {
+                    category: Some("accessory.ring".into()),
+                    nonunique: true,
+                    ..Default::default()
+                },
                 online_only: true,
                 ..Default::default()
             },
@@ -326,6 +554,8 @@ mod tests {
             !c.fetch(game, &s.id, &s.ids[..s.ids.len().min(10)])?
                 .is_empty()
         );
+        let league = &leagues[0].id;
+        println!("{league}: {:?}", c.exchange(game, league, "divine", &["exalted"])?.first());
         Ok(())
     }
 }
@@ -341,7 +571,7 @@ mod offline {
         let query = Query::default();
         c.cache.lock().unwrap().push_back(Entry {
             url: format!("https://{GLOBAL}/api/trade/search/Standard"),
-            body: Some(query.body()),
+            body: Some(query.body(Game::Poe1)),
             time: Instant::now(),
             data: br#"{"id":"cached","result":[],"total":0}"#.to_vec(),
         });
@@ -360,5 +590,154 @@ mod offline {
             c.search(Game::Poe2, "Standard", &query),
             Err(Error::RateLimited { .. })
         ));
+    }
+
+    fn cached(path: &str, body: Option<Value>, data: Value) -> Client {
+        let mut c = Client::new(GLOBAL, Lang::En).unwrap();
+        c.limits = Box::leak(Box::default());
+        for endpoint in [Endpoint::Leagues, Endpoint::Exchange, Endpoint::Fetch] {
+            c.limits.reserve(endpoint, &Real).unwrap();
+        }
+        c.cache.lock().unwrap().push_back(Entry {
+            url: format!("https://{GLOBAL}/api/{path}"),
+            body: body.map(|v| v.to_string()),
+            time: Instant::now(),
+            data: data.to_string().into_bytes(),
+        });
+        c
+    }
+
+    #[test]
+    fn filters_by_game() {
+        let q = Query {
+            filters: ItemFilters {
+                item_level: (Some(75), Some(85)),
+                quality: (None, Some(20)),
+                gem_level: (Some(3), None),
+                map_tier: (Some(1), Some(1)),
+                corrupted: Some(false),
+                mirrored: Some(false),
+                identified: Some(true),
+                category: Some("accessory.belt".into()),
+                nonunique: true,
+            },
+            ..Default::default()
+        };
+        for game in [Game::Poe1, Game::Poe2] {
+            let mut expected = json!({
+                "misc_filters":{"filters":{
+                    "gem_level":{"min":3}, "corrupted":{"option":"false"},
+                    "mirrored":{"option":"false"}, "identified":{"option":"true"}
+                }},
+                "map_filters":{"filters":{"map_tier":{"min":1,"max":1}}}
+            });
+            let group = if game == Game::Poe1 { "misc_filters" } else { "type_filters" };
+            expected[group]["filters"]["ilvl"] = json!({"min":75,"max":85});
+            expected[group]["filters"]["quality"] = json!({"max":20});
+            let body: Value = parse(q.body(game).as_bytes()).unwrap();
+            expected["type_filters"]["filters"]["category"] = json!({"option":"accessory.belt"});
+            expected["type_filters"]["filters"]["rarity"] = json!({"option":"nonunique"});
+            assert_eq!(body["query"]["filters"], expected);
+        }
+    }
+
+    #[test]
+    fn stat_groups() {
+        use core_types::StatFilter;
+        let q = Query {
+            stats: vec![
+                StatFilter {
+                    trade_ids: vec!["a".into()],
+                    min: Some(50.0), max: None, inverted: false,
+                },
+                StatFilter {
+                    trade_ids: vec!["b".into(), "c".into()],
+                    min: Some(0.0), max: Some(2.5), inverted: true,
+                },
+            ],
+            ..Default::default()
+        };
+        let raw = q.body(Game::Poe2);
+        assert!(!raw.contains("-0"));
+        let body: Value = parse(raw.as_bytes()).unwrap();
+        assert_eq!(body["query"]["stats"], json!([
+            {"type":"and","filters":[{"id":"a","value":{"min":50.0}}]},
+            {"type":"count","value":{"min":1},"filters":[
+                {"id":"b","value":{"min":-2.5,"max":0}},
+                {"id":"c","value":{"min":-2.5,"max":0}}
+            ]}
+        ]));
+    }
+
+    #[test]
+    fn ordered_tooltips() {
+        let c = cached("trade2/fetch/a,b,c?query=q", None, json!({"result":[
+            {"id":"c","listing":{"indexed":"today","account":{"name":"C"}},"item":{}},
+            null,
+            {"id":"a","listing":{"indexed":"today","account":{"name":"A","online":{}},"fee":0},
+             "item":{"name":"Test","typeLine":"Ring","implicitMods":["cold"],
+                     "explicitMods":[{"description":"life"}],"craftedMods":["mana"]}}
+        ]}));
+        let rows = c.fetch(Game::Poe2, "q", &["a".into(),"b".into(),"c".into()]).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].account, "A");
+        assert_eq!(rows[0].name.as_deref(), Some("Test"));
+        assert_eq!(rows[0].type_line.as_deref(), Some("Ring"));
+        assert_eq!(rows[0].mods, ["cold","life","mana"]);
+        assert_eq!(rows[0].online, Some(true));
+        assert!(rows[0].instant_buyout);
+        assert_eq!(rows[1].online, None);
+        assert!(!rows[1].instant_buyout);
+        assert!(rows[1].mods.is_empty());
+    }
+
+    #[test]
+    fn static_groups() {
+        let c = cached("trade/data/static", None, json!({"result":[
+            {"entries":[{"id":"a","text":"A","image":"img"}]},
+            {"entries":[{"id":"b","text":"B"}]}
+        ]}));
+        let items = c.static_items(Game::Poe1).unwrap();
+        assert_eq!(items[0].image.as_deref(), Some("img"));
+        assert_eq!(items[1].id, "b");
+        assert_eq!(items[1].text, "B");
+        assert_eq!(items[1].image, None);
+        assert!(matches!(c.static_items(Game::Poe2), Err(Error::RateLimited { .. })));
+    }
+
+    #[test]
+    fn no_bulk_offers_is_not_an_error() {
+        let body = json!({
+            "engine":"new","sort":{"have":"asc"},
+            "query":{"want":["divine"],"have":["chaos"],"status":{"option":"online"}}
+        });
+        let c = cached("trade/exchange/A", Some(body), json!({"id":"x","result":[],"total":0}));
+        assert!(c.exchange(Game::Poe1, "A", "divine", &["chaos"]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn bulk_offers() {
+        for (game, path) in [
+            (Game::Poe1, "trade/exchange/A%20B"),
+            (Game::Poe2, "trade2/exchange/poe2/A%20B"),
+        ] {
+            let c = cached(path, Some(json!({
+                "engine":"new","sort":{"have":"asc"},
+                "query":{"want":["divine"],"have":["chaos"],"status":{"option":"online"}}
+            })), json!({"result":{
+                "a":{"listing":{"account":{"name":"A"},"offers":[
+                    {"exchange":{"currency":"chaos","amount":10},"item":{"amount":1,"stock":1}}
+                ]}},
+                "b":{"listing":{"account":{"name":"B"},"offers":[
+                    {"exchange":{"currency":"chaos","amount":15},"item":{"amount":2,"stock":8}}
+                ]}}
+            }}));
+            let offers = c.exchange(game, "A B", "divine", &["chaos"]).unwrap();
+            assert_eq!(offers.len(), 2);
+            let o = &offers[0];
+            assert_eq!(o.account, "B");
+            assert_eq!(o.have_currency, "chaos");
+            assert_eq!((o.have_amount, o.want_amount, o.stock), (15.0, 2.0, 8));
+        }
     }
 }

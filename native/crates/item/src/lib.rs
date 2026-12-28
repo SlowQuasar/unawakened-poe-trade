@@ -1,3 +1,4 @@
+mod category;
 mod data;
 mod parse;
 mod poe1;
@@ -5,3 +6,5 @@ mod poe2;
 
 pub use data::{GameData, Record};
 pub use parse::{Modifier, ModifierKind, ParseError, ParsedItem, Rarity, item_language, parse};
+mod stats;
+pub use stats::{StatData, match_stats};

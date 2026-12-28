@@ -4,7 +4,7 @@ use std::fs::File;
 use std::os::windows::io::AsRawHandle;
 use std::sync::Arc;
 
-use eframe::egui::{Context, FontData, FontDefinitions, FontFamily};
+use egui::{Context, FontData, FontDefinitions, FontFamily};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Memory::*;
 

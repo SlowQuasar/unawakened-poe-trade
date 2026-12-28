@@ -8,5 +8,8 @@ fn main() -> std::io::Result<()> {
         start.elapsed(),
         data.heap_bytes()
     );
+    let start = Instant::now();
+    let stats = item::StatData::load(&dir)?;
+    println!("Stats loaded in {:?}, retained heap {} bytes", start.elapsed(), stats.heap_bytes());
     Ok(())
 }

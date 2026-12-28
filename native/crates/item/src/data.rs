@@ -5,6 +5,9 @@ use std::{
     path::Path,
 };
 
+/// An alias, because serde would try to borrow a plain `&'static str` from its input.
+type Category = &'static str;
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
@@ -14,6 +17,9 @@ pub struct Record {
     pub ref_name: Box<str>,
     pub namespace: Box<str>,
     pub trade_disc: Option<Box<str>>,
+    /// Category in the data file's words, such as "Belt".
+    #[serde(default, rename = "craftable", deserialize_with = "crate::category::from_craftable")]
+    pub category: Option<Category>,
     unique: Option<Unique>,
 }
 #[derive(Debug, Deserialize)]
@@ -51,6 +57,7 @@ impl GameData {
                 if (matches!(
                     key,
                     "ITEM_CLASS"
+                        | "CANNOT_USE_ITEM"
                         | "RARITY"
                         | "ITEM_LEVEL"
                         | "QUALITY"
