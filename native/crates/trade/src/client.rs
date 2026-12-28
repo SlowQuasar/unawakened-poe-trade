@@ -396,6 +396,15 @@ impl Client {
         Ok(offers)
     }
 
+    /// The page that shows a search in a browser.
+    pub fn search_page(&self, game: Game, league: &str, id: &str) -> String {
+        let site = match game {
+            Game::Poe1 => "trade/search",
+            Game::Poe2 => "trade2/search/poe2",
+        };
+        format!("https://{}/{site}/{}/{}", self.host, encode(league), encode(id))
+    }
+
     pub fn search(&self, game: Game, league: &str, query: &Query) -> Result<SearchResult, Error> {
         let realm = if game == Game::Poe2 { "poe2/" } else { "" };
         self.request(
@@ -585,6 +594,13 @@ mod tests {
 #[cfg(test)]
 mod offline {
     use super::*;
+
+    #[test]
+    fn search_pages() {
+        let c = Client::new(KAKAO, Lang::Ko).unwrap();
+        assert_eq!(c.search_page(Game::Poe1, "HC Test", "a1"), "https://poe.kakaogames.com/trade/search/HC%20Test/a1");
+        assert_eq!(c.search_page(Game::Poe2, "Test", "a1"), "https://poe.kakaogames.com/trade2/search/poe2/Test/a1");
+    }
 
     #[test]
     fn games_share_search_capacity_but_not_cached_results() {

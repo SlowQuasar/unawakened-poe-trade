@@ -4,7 +4,7 @@ use std::fs::File;
 use std::os::windows::io::AsRawHandle;
 use std::sync::Arc;
 
-use egui::{Context, FontData, FontDefinitions, FontFamily};
+use egui::{Context, FontData, FontDefinitions, FontFamily, FontId};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Memory::*;
 
@@ -19,6 +19,11 @@ fn map_file(path: &str) -> Option<&'static [u8]> {
     }
 }
 
+/// For names and prices.
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
+
 pub fn install(ctx: &Context) {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
     let Some(bytes) = map_file(&format!("{root}\\Fonts\\malgun.ttf")) else {
@@ -30,5 +35,11 @@ pub fn install(ctx: &Context) {
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         fonts.families.insert(family, vec!["malgun".into()]);
     }
+    let mut bold = vec!["malgun".to_owned()];
+    if let Some(bytes) = map_file(&format!("{root}\\Fonts\\malgunbd.ttf")) {
+        fonts.font_data.insert("malgunbd".into(), Arc::new(FontData::from_static(bytes)));
+        bold.insert(0, "malgunbd".into());
+    }
+    fonts.families.insert(FontFamily::Name("bold".into()), bold);
     ctx.set_fonts(fonts);
 }

@@ -23,7 +23,6 @@ pub enum Event {
     GameChanged(Game),
     PriceCheck {
         game: Game,
-        pressed_at: std::time::Instant,
     },
     Hidden,
 }
@@ -285,6 +284,14 @@ unsafe fn set_visible(state: &State, visible: bool) {
     }
 }
 
+/// Opens the default browser through the desktop, so it does not inherit our administrator rights.
+pub fn open_page(url: &str) {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    if let Err(error) = std::process::Command::new(format!("{root}\\explorer.exe")).arg(url).spawn() {
+        eprintln!("cannot open the browser: {error}");
+    }
+}
+
 /// Clicks work without focus. Typing needs it, so focus is taken only on request.
 unsafe fn set_focusable(overlay: HWND, on: bool) {
     unsafe {
@@ -378,7 +385,7 @@ unsafe fn on_hotkey(id: i32) {
                 let Some(state) = s else { return };
                 let Some((game, _)) = state.active else { return };
                 let _ = GetCursorPos(&mut state.cursor_at_press);
-                let _ = state.events.send(Event::PriceCheck { game, pressed_at: std::time::Instant::now() });
+                let _ = state.events.send(Event::PriceCheck { game });
             }),
             HK_CLOSE => close_overlay(),
             HK_TOGGLE => {

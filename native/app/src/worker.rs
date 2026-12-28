@@ -4,7 +4,6 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use core_types::{Game, Lang};
 use egui::Context;
@@ -21,18 +20,13 @@ pub enum Search {
     Running,
     Done {
         total: u64,
+        /// Address of the same search on the trade site.
+        page: String,
         listings: Vec<Listing>,
     },
     /// Currency exchange offers, grouped by currency, the best price first.
     Offers(Vec<Offer>),
     Failed(String),
-}
-
-#[derive(Default)]
-pub struct Timings {
-    pub copied: Option<Duration>,
-    pub shown: Option<Duration>,
-    pub searched: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -45,7 +39,6 @@ pub struct View {
     /// Changes with every item, so the UI can drop what belonged to the last one.
     pub revision: u64,
     pub search: Search,
-    pub timings: Timings,
     pub notice: Option<String>,
 }
 
@@ -85,14 +78,14 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
             while let Some(job) = worker.next_job() {
                 match job {
                     Job::Platform(Event::GameChanged(game)) => worker.change_game(game),
-                    Job::Platform(Event::PriceCheck { game, pressed_at }) => worker.price_check(game, pressed_at),
+                    Job::Platform(Event::PriceCheck { game }) => worker.price_check(game),
                     Job::Platform(Event::Hidden) => worker.update(|view| {
                         view.item = None;
                         view.filters = None;
                         view.search = Search::Idle;
                         view.revision += 1;
                     }),
-                    Job::Search { exchange } => worker.search(Instant::now(), exchange),
+                    Job::Search { exchange } => worker.search(exchange),
                 }
             }
         })
@@ -227,12 +220,11 @@ impl Worker {
         }
     }
 
-    fn price_check(&mut self, game: Game, pressed_at: Instant) {
+    fn price_check(&mut self, game: Game) {
         if self.data.as_ref().is_none_or(|(loaded, ..)| *loaded != game) {
             return;
         }
         let Some(text) = crate::clipboard::copy_item() else { return };
-        let copied = pressed_at.elapsed();
         let Some((_, data, stats)) = &self.data else { return };
         let parsed = item::parse(&text, game, data).map(|item| {
             let filters = Filters::new(&item, item::match_stats(&item, stats));
@@ -240,7 +232,6 @@ impl Worker {
         });
         let search = parsed.as_ref().is_ok_and(|(_, filters)| filters.auto_search());
         self.update(|view| {
-            view.timings = Timings { copied: Some(copied), ..Default::default() };
             view.revision += 1;
             view.search = if search { Search::Running } else { Search::Idle };
             match parsed {
@@ -257,9 +248,8 @@ impl Worker {
             }
         });
         platform::show_overlay();
-        self.update(|view| view.timings.shown = Some(pressed_at.elapsed()));
         if search {
-            self.search(pressed_at, true);
+            self.search(true);
         }
     }
 
@@ -272,7 +262,7 @@ impl Worker {
         self.tags.as_ref()?.get(name).cloned()
     }
 
-    fn search(&mut self, started: Instant, exchange: bool) {
+    fn search(&mut self, exchange: bool) {
         let (game, league, query, stackable) = {
             let view = self.view.lock().unwrap();
             let (Some(game), Some(filters)) = (view.game, &view.filters) else { return };
@@ -309,10 +299,7 @@ impl Worker {
                     Err(error) => Search::Failed(explain(&error)),
                 }
             };
-            self.update(|view| {
-                view.timings.searched = Some(started.elapsed());
-                view.search = search;
-            });
+            self.update(|view| view.search = search);
             return;
         }
 
@@ -324,13 +311,12 @@ impl Worker {
             Ok(found) => self
                 .client
                 .fetch(game, &found.id, &found.ids[..found.ids.len().min(10)])
-                .map(|listings| (found.total, listings)),
+                .map(|listings| (found.total, listings, self.client.search_page(game, &league, &found.id))),
             Err(error) => Err(error),
         };
         self.update(|view| {
-            view.timings.searched = Some(started.elapsed());
             view.search = match result {
-                Ok((total, listings)) => Search::Done { total, listings },
+                Ok((total, listings, page)) => Search::Done { total, page, listings },
                 Err(error) => Search::Failed(explain(&error)),
             };
         });
@@ -354,7 +340,7 @@ mod tests {
 
     #[test]
     fn only_the_newest_price_check_runs() {
-        let check = |game| Job::Platform(Event::PriceCheck { game, pressed_at: Instant::now() });
+        let check = |game| Job::Platform(Event::PriceCheck { game });
         let mut jobs = VecDeque::from([
             check(Game::Poe1),
             Job::Search { exchange: true },

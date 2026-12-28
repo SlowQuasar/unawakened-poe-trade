@@ -73,6 +73,18 @@ impl Property {
         }
     }
 
+    /// Totals show their value, because the item itself does not.
+    pub fn text(self, value: f64) -> String {
+        let label = self.label();
+        match self {
+            Self::ItemLevel | Self::Quality | Self::GemLevel | Self::MapTier => label.into(),
+            Self::Attacks => format!("{label} {value:.2}"),
+            Self::Crit => format!("{label} {value:.2}%"),
+            Self::Block => format!("{label} {value}%"),
+            _ => format!("{label} {value:.0}"),
+        }
+    }
+
     /// The trade site's name of a weapon or defence total.
     fn equipment_key(self) -> Option<&'static str> {
         Some(match self {
@@ -95,22 +107,10 @@ pub struct PropertyRow {
     pub property: Property,
     pub value: f64,
     pub enabled: bool,
+    /// Shown with the main numbers instead of the folded ones.
+    pub main: bool,
     pub min: Option<f64>,
     pub max: Option<f64>,
-}
-
-impl PropertyRow {
-    /// Totals show their value, because the item itself does not.
-    pub fn text(&self) -> String {
-        let label = self.property.label();
-        match self.property {
-            Property::ItemLevel | Property::Quality | Property::GemLevel | Property::MapTier => label.into(),
-            Property::Attacks => format!("{label} {:.2}", self.value),
-            Property::Crit => format!("{label} {:.2}%", self.value),
-            Property::Block => format!("{label} {}%", self.value),
-            _ => format!("{label} {:.0}", self.value),
-        }
-    }
 }
 
 pub struct Toggle {
@@ -356,6 +356,7 @@ fn equipment_rows(item: &ParsedItem, tick: bool) -> Vec<PropertyRow> {
             property,
             value,
             enabled: tick && enabled,
+            main: true,
             min: Some(round(value * (1.0 - RANGE / 100.0), fractional, false)),
             max: None,
         });
@@ -480,6 +481,7 @@ impl Filters {
                 property,
                 value: value.into(),
                 enabled,
+                main: enabled || kind == Kind::Gem || property == Property::MapTier,
                 min: Some(min.into()),
                 max: (property == Property::MapTier).then(|| min.into()),
             })
@@ -504,6 +506,19 @@ impl Filters {
             mirrored: (craftable && !unique && !item.corrupted && !item.mirrored).then_some(false),
             identified: (unique && item.unidentified).then_some(false),
         }
+    }
+
+    /// Names of the folded conditions that are in use.
+    pub fn other_conditions(&self) -> Vec<&'static str> {
+        let mut active = Vec::new();
+        if self.base_optional() && self.base_enabled {
+            active.push("같은 베이스");
+        }
+        active.extend(self.properties.iter().filter(|row| !row.main && row.enabled).map(|row| row.property.label()));
+        if let Some(corrupted) = self.corrupted.as_ref().filter(|corrupted| corrupted.enabled) {
+            active.push(if corrupted.value { "타락만" } else { "타락 제외" });
+        }
+        active
     }
 
     /// The base can only be left out when there is a category to search instead.
