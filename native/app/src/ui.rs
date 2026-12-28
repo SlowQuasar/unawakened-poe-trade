@@ -6,6 +6,7 @@ use core_types::StatKind;
 use item::{ParsedItem, Rarity};
 use trade::{Listing, Offer, Status};
 
+use crate::board::{Action, Board};
 use crate::filters::{Filters, Property, PropertyRow, StatRow, currencies, times};
 use crate::font::bold;
 use crate::platform;
@@ -41,6 +42,8 @@ pub struct Overlay {
     icons: Option<[TextureHandle; 3]>,
     revision: u64,
     fields: Fields,
+    board: Board,
+    toggle: crate::settings_ui::ToggleKey,
 }
 
 /// State of the number inputs.
@@ -265,7 +268,7 @@ fn header(ui: &mut Ui, view: &View, icons: &[TextureHandle; 3], picked: &mut Opt
         }
         let text = muted(t("설정", "Settings"));
         if ui.add(egui::Button::new(text).fill(BAR).stroke(Stroke::NONE)).clicked() {
-            crate::window::open_settings(true);
+            crate::window::open_settings(true, false);
         }
     });
 }
@@ -1032,70 +1035,37 @@ fn search_row(ui: &mut Ui, filters: &mut Filters, search: &Search, fields: &mut 
     .inner
 }
 
-const LIST_MARGIN: f32 = 8.0;
-const LIST_TITLE: f32 = 26.0;
-const LIST_ROW: f32 = 30.0;
-const LIST_GAP: f32 = 4.0;
-
-/// The size of the list of saved searches in logical pixels, so that the window fits it.
-pub fn search_list_size(settings: &settings::Settings) -> [f32; 2] {
-    let rows: usize = settings.searches.iter().map(|list| list.entries.len()).sum();
-    let rows = if rows == 0 { 2 } else { rows };
-    let height = LIST_TITLE * settings.searches.len().max(1) as f32 + (LIST_ROW + LIST_GAP) * rows as f32;
-    // The last part is the border, and room for rounding.
-    [280.0, height + LIST_GAP * (settings.searches.len() + 1) as f32 + 2.0 * LIST_MARGIN + 4.0]
-}
-
-/// Returns the number of the search that was clicked, and whether to close the list.
-fn search_list(ui: &mut Ui, settings: &settings::Settings) -> (Option<usize>, bool) {
-    let (mut picked, mut close, mut number) = (None, false, 0);
-    let frame = Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).inner_margin(LIST_MARGIN);
-    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = LIST_GAP;
-        let title = |ui: &mut Ui, text: &str, first: bool| {
-            let mut close = false;
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), LIST_TITLE - LIST_GAP), Layout::right_to_left(Align::Center), |ui| {
-                close = first && close_button(ui);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(muted(text)).truncate()));
-            });
-            close
-        };
-        if settings.searches.is_empty() {
-            close = title(ui, t("보관함 검색", "Stash searches"), true);
-            ui.label(t("저장한 검색어가 없습니다. 설정의 보관함 검색에서 추가하세요.", "Nothing saved yet. Add searches in the settings."));
-            return;
-        }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for (index, list) in settings.searches.iter().enumerate() {
-                let name = if list.title.trim().is_empty() { t("보관함 검색", "Stash searches") } else { &list.title };
-                close |= title(ui, name, index == 0);
-                for search in &list.entries {
-                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), LIST_ROW), Sense::click());
-                    ui.painter().rect_filled(rect, CornerRadius::same(4), if response.hovered() { BUTTON } else { BAR });
-                    let layout = Layout::right_to_left(Align::Center);
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 0.0))).layout(layout), |ui| {
-                        if let Some(key) = search.key {
-                            ui.label(muted(key.to_string()).small());
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(egui::Label::new(search.label()).truncate().sense(Sense::hover()).show_tooltip_when_elided(false));
-                        });
-                    });
-                    if response.clicked() {
-                        picked = Some(number);
-                    }
-                    number += 1;
-                }
-                ui.add_space(LIST_GAP);
-            }
-        });
-    });
-    (picked, close)
-}
-
 impl Overlay {
     pub fn new(view: Shared, jobs: Sender<Job>) -> Self {
-        Self { view, jobs, icons: None, revision: 0, fields: Fields::default() }
+        Self { view, jobs, icons: None, revision: 0, fields: Fields::default(), board: Board::default(), toggle: Default::default() }
+    }
+
+    /// The parts of the board that were drawn last.
+    pub fn board_shape(&self) -> &[Rect] {
+        self.board.shape()
+    }
+
+    fn show_board(&mut self, ui: &mut Ui) {
+        if self.toggle.pressed(ui, settings::with(|settings| settings.toggle_key)) {
+            platform::hide_overlay();
+        }
+        let before = settings::current();
+        let mut now = before.clone();
+        let action = self.board.ui(ui.ctx(), &mut now);
+        if now != before {
+            let keys = now.working_hotkeys() != before.working_hotkeys();
+            settings::change(|settings| *settings = now);
+            if keys {
+                platform::reload_hotkeys();
+            }
+            ui.ctx().request_repaint();
+        }
+        match action {
+            Some(Action::Search(number)) => platform::search_stash(number),
+            Some(Action::Settings(searches)) => platform::open_settings(searches),
+            Some(Action::Paste(text)) => _ = self.jobs.send(Job::Paste(text)),
+            None => {}
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
@@ -1106,13 +1076,8 @@ impl Overlay {
         let fields = &mut self.fields;
         // Only acts when the value is new.
         ui.ctx().set_zoom_factor(settings::current().zoom as f32 / 100.0);
-        if platform::showing_searches() {
-            let (picked, close) = settings::with(|settings| search_list(ui, settings));
-            if let Some(number) = picked {
-                platform::search_stash(number);
-            } else if close {
-                platform::hide_overlay();
-            }
+        if platform::showing_board() {
+            self.show_board(ui);
             return;
         }
         let mut picked = None;
@@ -1240,48 +1205,6 @@ mod tests {
             revision: 1,
             ..Default::default()
         }
-    }
-
-    fn saved_searches() -> settings::Settings {
-        let search = |name: &str, text: &str, key: &str| settings::Search { name: name.into(), text: text.into(), key: key.parse().ok() };
-        let maps = vec![
-            search("RF는 못 도는 옵션", "\"!및.*감|재생|급회\"", "F3"),
-            search("", "\"!및.*감|재생|대치.-(9|1[0-2])%|급회|의 막|력의 4\\d%|강탈|신성\"", "Ctrl + F3"),
-            search("", "Reflect", ""),
-        ];
-        let sorting = vec![search("화폐", "화폐", ""), search("점술 카드", "\"점술 카드\"", "")];
-        let list = |title: &str, entries| settings::SearchList { title: title.into(), entries };
-        settings::Settings { searches: vec![list("지도 굴리기", maps), list("정리", sorting)], ..Default::default() }
-    }
-
-    #[test]
-    fn a_click_picks_the_saved_search() {
-        let settings = saved_searches();
-        let ctx = egui::Context::default();
-        install_style(&ctx);
-        let size = search_list_size(&settings);
-        let run = |events: Vec<Event>| {
-            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size.into()));
-            let mut result = (None, false);
-            let input = RawInput { screen_rect, focused: false, events, ..Default::default() };
-            ctx.run_ui(input, |ui| {
-                let (picked, close) = search_list(ui, &settings);
-                result = (result.0.or(picked), result.1 || close);
-            }).textures_delta.clear();
-            result
-        };
-        let click = |pos: Pos2| {
-            let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-            run(vec![Event::PointerMoved(pos)]);
-            run(vec![button(true)]);
-            run(vec![button(false)])
-        };
-        let row = |titles: f32, rows: f32| LIST_MARGIN + LIST_TITLE * titles + (LIST_ROW + LIST_GAP) * rows + LIST_ROW / 2.0;
-        assert_eq!(click(pos2(60.0, row(1.0, 1.0))), (Some(1), false));
-        // In the last row, below the second title: it is inside the window and the numbers go on.
-        let last = size[1] - LIST_MARGIN - 3.0 * LIST_GAP - LIST_ROW / 2.0 - 4.0;
-        assert_eq!(click(pos2(200.0, last)), (Some(4), false));
-        assert_eq!(click(pos2(size[0] - LIST_MARGIN - 13.0, LIST_MARGIN + 11.0)), (None, true));
     }
 
     fn listings() -> Vec<Listing> {
@@ -1479,17 +1402,6 @@ mod tests {
             let view = View { game: Some(game), item: Some(item), filters, candidates, rates, prices, ..loaded(search) };
             Overlay::new(Shared::new(view.into()), mpsc::channel().0)
         };
-        let lists = [("searches", saved_searches()), ("searches-empty", Default::default())];
-        for (name, settings) in lists {
-            let size = search_list_size(&settings).map(|side| (side * 1.25).ceil() as usize);
-            let mut styled = false;
-            crate::snapshot::save(name, &mut |ui| {
-                if !std::mem::replace(&mut styled, true) {
-                    install_style(ui.ctx());
-                }
-                search_list(ui, &settings);
-            }, size, 1.25);
-        }
         for (name, game, data, file) in [
             ("rare", Game::Poe2, "data/poe2/ko", "poe2/rare-belt-rawhide.txt"),
             ("unique", Game::Poe1, "../renderer/public/data/ko", "3.30-unique-corrupted-implicit-kaoms-primacy.txt"),

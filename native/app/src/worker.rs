@@ -84,6 +84,8 @@ pub enum Job {
     Reload,
     /// The user recognised an unidentified unique, given by its English name.
     Identify(String),
+    /// Item text from somewhere else than the game.
+    Paste(String),
 }
 
 struct Worker {
@@ -133,6 +135,7 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
                     Job::Search { exchange } => worker.search(exchange),
                     Job::Reload => worker.reload(),
                     Job::Identify(name) => worker.identify(&name),
+                    Job::Paste(text) => worker.check_text(text),
                 }
             }
         })
@@ -168,7 +171,7 @@ fn drop_stale(pending: &mut VecDeque<Job>) {
     while let Some(job) = pending.pop_back() {
         let keep = match job {
             Job::Platform(Event::GameChanged(_)) => !std::mem::replace(&mut later_game, true),
-            Job::Platform(Event::PriceCheck { .. } | Event::Hidden) => {
+            Job::Platform(Event::PriceCheck { .. } | Event::Hidden) | Job::Paste(_) => {
                 !std::mem::replace(&mut later_item, true) && !later_game
             }
             Job::Search { .. } | Job::Identify(_) => !std::mem::replace(&mut later_search, true),
@@ -334,6 +337,10 @@ impl Worker {
             return;
         }
         let Some(text) = crate::clipboard::copy_item(settings::with(|settings| settings.price_key.key)) else { return };
+        self.check_text(text);
+    }
+
+    fn check_text(&mut self, text: String) {
         if item::item_language(&text) != Some(settings::current().lang()) {
             self.update(|view| {
                 (view.item, view.filters, view.search) = (None, None, Search::Idle);
@@ -351,9 +358,9 @@ impl Worker {
             platform::show_overlay();
             return;
         }
-        let Some((_, data, stats)) = &self.data else { return };
+        let Some((game, data, stats)) = &self.data else { return };
         let mut candidates = Vec::new();
-        let parsed = item::parse(&text, game, data).map(|mut item| {
+        let parsed = item::parse(&text, *game, data).map(|mut item| {
             if item.rarity == Some(Rarity::Unique) && item.unidentified {
                 match data.uniques_of(&item.ref_name)[..] {
                     [only] => item.name_unique(only),

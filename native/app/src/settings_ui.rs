@@ -45,7 +45,7 @@ impl Page {
 }
 
 /// Where the commands start in `Settings::hotkeys`.
-const FIRST_COMMAND: usize = 3 + TOOLS.len();
+const FIRST_COMMAND: usize = 2 + TOOLS.len();
 
 #[derive(Clone, Copy, PartialEq)]
 enum Slot {
@@ -53,8 +53,6 @@ enum Slot {
     Toggle,
     /// By position in `TOOLS`.
     Tool(usize),
-    /// The list of saved searches.
-    Searches,
     /// By position in the settings.
     Command(usize),
     /// By list and position in it.
@@ -68,7 +66,6 @@ impl Slot {
             Self::Price => 0,
             Self::Toggle => 1,
             Self::Tool(index) => index + 2,
-            Self::Searches => FIRST_COMMAND - 1,
             Self::Command(index) => index + FIRST_COMMAND,
             Self::Search(list, index) => {
                 let before: usize = settings.searches[..list].iter().map(|list| list.entries.len()).sum();
@@ -82,9 +79,32 @@ impl Slot {
 pub enum Outcome {
     Save,
     Cancel,
+    /// By a key, which goes back to the game.
+    Leave,
+}
+
+/// Tells a new press of the key that opened a window from the one that is still held.
+#[derive(Default)]
+pub struct ToggleKey {
+    released: bool,
+}
+
+impl ToggleKey {
+    pub fn pressed(&mut self, ui: &Ui, key: Hotkey) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        let now = ui.input(|input| pressed(&input.events)) == Some(Some(key));
+        if now && self.released {
+            // The next window may open with the same press.
+            self.released = false;
+            return true;
+        }
+        self.released |= !now && unsafe { GetAsyncKeyState(key.key.into()) } >= 0;
+        false
+    }
 }
 
 pub struct Screen {
+    toggle: ToggleKey,
     page: Page,
     /// The settings when the window opened.
     before: Settings,
@@ -166,9 +186,11 @@ fn hint(ui: &mut Ui, text: &str) {
 }
 
 impl Screen {
-    pub fn new() -> Self {
+    /// `searches`: starts with the saved searches.
+    pub fn new(searches: bool) -> Self {
         let now = settings::current();
-        Self { page: Page::Hotkeys, before: now.clone(), draft: now, capturing: None, refused: None, maps: MapList::default() }
+        let page = if searches { Page::Searches } else { Page::Hotkeys };
+        Self { toggle: ToggleKey::default(), page, before: now.clone(), draft: now, capturing: None, refused: None, maps: MapList::default() }
     }
 
     /// Returns what to do when the window should close.
@@ -177,14 +199,14 @@ impl Screen {
         // Escape belongs to a text field or a waiting hotkey first.
         if ui.input(|input| input.key_pressed(Key::Escape)) {
             if self.capturing.take().is_none() && ui.memory(|memory| memory.focused()).is_none() {
-                outcome = Some(Outcome::Cancel);
+                outcome = Some(Outcome::Leave);
             }
         }
         // The key that opened the window closes it, unless that would lose changes.
-        let toggled = ui.input(|input| pressed(&input.events)) == Some(Some(self.before.toggle_key));
+        let toggled = self.toggle.pressed(ui, self.before.toggle_key);
         let busy = self.capturing.is_some() || ui.memory(|memory| memory.focused()).is_some();
         if toggled && !busy && self.draft == self.before {
-            outcome = Some(Outcome::Cancel);
+            outcome = Some(Outcome::Leave);
         }
         self.capture(ui);
         egui::CentralPanel::default().frame(Frame::new().fill(BAR)).show(ui, |ui| {
@@ -280,7 +302,7 @@ impl Screen {
         match self.page {
             Page::Hotkeys => {
                 row(ui, t("가격 확인", "Price check"), |ui| self.hotkey(ui, Slot::Price, 190.0));
-                row(ui, t("설정 열기/닫기", "Open or close the settings"), |ui| self.hotkey(ui, Slot::Toggle, 190.0));
+                row(ui, t("오버레이 열기/닫기", "Open or close the overlay"), |ui| self.hotkey(ui, Slot::Toggle, 190.0));
                 ui.add_space(8.0);
                 ui.label(muted(t("커서 아래 아이템으로", "With the item under the cursor")));
                 for (index, tool) in TOOLS.into_iter().enumerate() {
@@ -531,13 +553,13 @@ impl Screen {
     }
 
     fn searches(&mut self, ui: &mut Ui) {
-        row(ui, t("게임에서 목록 열기", "Open the list in the game"), |ui| self.hotkey(ui, Slot::Searches, 170.0));
+        let key = self.draft.toggle_key;
         hint(
             ui,
-            t(
-                "보관함을 열고 목록에서 누르면 그 검색어로 찾습니다. 단축키를 정하면 목록 없이 바로 찾습니다.",
-                "With the stash open, click a search in the list to use it. A key uses it without the list.",
-            ),
+            &match t("ko", "en") {
+                "en" => format!("With the stash open, press {key} and click a search in the list. A key uses it without the list."),
+                _ => format!("보관함을 열고 {key}를 누른 뒤 목록에서 고르세요. 단축키를 정하면 목록 없이 바로 찾습니다."),
+            },
         );
         self.problems(ui);
         let (mut remove, mut raise) = (None, None);
@@ -600,7 +622,8 @@ impl Screen {
         }
         ui.add_space(8.0);
         if self.saved() < SEARCHES && ui.button(t("목록 추가", "Add a list")).clicked() {
-            self.draft.searches.push(SearchList { title: String::new(), entries: vec![Search::default()] });
+            let new = SearchList { entries: vec![Search::default()], ..SearchList::example(self.draft.searches.len()) };
+            self.draft.searches.push(new);
         }
         if let Some((list, index)) = raise {
             self.draft.searches[list].entries.swap(index - 1, index);
@@ -627,7 +650,7 @@ impl Screen {
         let first_search = FIRST_COMMAND + self.draft.commands.len();
         for (position, key) in self.draft.hotkeys().into_iter().enumerate() {
             let page = match position {
-                _ if position >= first_search || position == FIRST_COMMAND - 1 => Page::Searches,
+                _ if position >= first_search => Page::Searches,
                 _ if position >= FIRST_COMMAND => Page::Chat,
                 _ => Page::Hotkeys,
             };
@@ -688,7 +711,6 @@ impl Screen {
             (Slot::Toggle, Some(key)) => self.draft.toggle_key = key,
             (Slot::Tool(index), key) => self.draft.tool_keys[index] = key,
             (Slot::Command(index), key) => self.draft.commands[index].key = key,
-            (Slot::Searches, key) => self.draft.searches_key = key,
             (Slot::Search(list, index), key) => self.draft.searches[list].entries[index].key = key,
             (_, None) => {}
         }
@@ -724,7 +746,7 @@ mod tests {
 
     #[test]
     fn a_key_does_only_one_thing() {
-        let mut screen = Screen::new();
+        let mut screen = Screen::new(false);
         let (price, toggle) = (screen.draft.price_key, screen.draft.toggle_key);
         screen.assign(Slot::Price, Some(toggle), false);
         assert!(screen.refused.take().is_some() && screen.draft.price_key == price);
@@ -735,7 +757,7 @@ mod tests {
         screen.assign(Slot::Price, "F7".parse().ok(), false);
         assert_eq!(screen.draft.price_key.to_string(), "F7");
 
-        let list = |count| SearchList { title: String::new(), entries: vec![Search { text: "a".into(), ..Default::default() }; count] };
+        let list = |count| SearchList { entries: vec![Search { text: "a".into(), ..Default::default() }; count], ..Default::default() };
         screen.draft.searches = vec![list(2), list(0), list(2)];
         screen.assign(Slot::Search(2, 1), "F3".parse().ok(), false);
         assert!(screen.refused.is_none());
@@ -755,20 +777,21 @@ mod tests {
             let key = Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT };
             let input = egui::RawInput { events: vec![key], ..Default::default() };
             let mut outcome = None;
+            ctx.run_ui(Default::default(), |ui| _ = screen.ui(ui)).textures_delta.clear();
             ctx.run_ui(input, |ui| outcome = screen.ui(ui).or(outcome)).textures_delta.clear();
             outcome
         };
-        assert_eq!(run(&mut Screen::new()), Some(Outcome::Cancel));
-        let mut changed = Screen::new();
+        assert_eq!(run(&mut Screen::new(false)), Some(Outcome::Leave));
+        let mut changed = Screen::new(false);
         changed.draft.range += 5;
         assert_eq!(run(&mut changed), None);
-        let mut waiting = Screen { capturing: Some(Slot::Price), ..Screen::new() };
+        let mut waiting = Screen { capturing: Some(Slot::Price), ..Screen::new(false) };
         assert_eq!(run(&mut waiting), None);
     }
 
     #[test]
     fn saving_keeps_what_the_price_window_changed() {
-        let mut screen = Screen::new();
+        let mut screen = Screen::new(false);
         let marks = [("a", Mark::Danger), ("b", Mark::Danger), ("c", Mark::Good)];
         screen.before.map_marks = marks.map(|(key, mark)| (key.to_string(), mark)).into();
         screen.draft.map_marks = screen.before.map_marks.clone();
@@ -792,7 +815,7 @@ mod tests {
         for page in MENU_GROUPS.concat() {
             let ctx = egui::Context::default();
             crate::ui::install_style(&ctx);
-            let mut screen = Screen { page, ..Screen::new() };
+            let mut screen = Screen { page, ..Screen::new(false) };
             for _ in 0..3 {
                 let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), SIZE.into()));
                 let input = egui::RawInput { screen_rect, ..Default::default() };
@@ -808,13 +831,13 @@ mod tests {
     #[test]
     fn snapshot() {
         for page in MENU_GROUPS.concat() {
-            let mut screen = Screen { page, ..Screen::new() };
+            let mut screen = Screen { page, ..Screen::new(false) };
             screen.maps.poe2 = true;
             let marks = [("몬스터의 원소 저항 #%", Mark::Danger), ("고유 보스가 주는 피해 #% 증가", Mark::Warning)];
             screen.draft.map_marks = marks.map(|(key, mark)| (key.to_string(), mark)).into();
             let search = |name: &str, text: &str, key: &str| Search { name: name.into(), text: text.into(), key: key.parse().ok() };
             let entries = vec![search("RF는 못 도는 옵션", "\"!및.*감|재생|급회\"", "F3"), search("", &"가나다라|".repeat(60), "")];
-            screen.draft.searches = vec![SearchList { title: "지도 굴리기".into(), entries }];
+            screen.draft.searches = vec![SearchList { title: "지도 굴리기".into(), entries, ..Default::default() }];
             let mut styled = false;
             let mut draw = |ui: &mut Ui| {
                 if !std::mem::replace(&mut styled, true) {

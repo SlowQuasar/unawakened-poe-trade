@@ -9,14 +9,14 @@ use std::time::{Duration, Instant};
 
 use core_types::Game;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, CombineRgn, CreateRectRgn, CreateSolidBrush, DeleteObject, RGN_OR, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 use crate::settings::{self, Hotkey, TOOLS, Tool, Typed, t};
 
@@ -46,9 +46,8 @@ const HK_CLOSE: i32 = 1000;
 const HK_PRICE: i32 = 0;
 const HK_SETTINGS: i32 = 1;
 const HK_TOOLS: i32 = 2;
-const HK_SEARCHES: i32 = HK_TOOLS + TOOLS.len() as i32;
 /// The commands, and after them the saved searches.
-const HK_TYPED: i32 = HK_SEARCHES + 1;
+const HK_TYPED: i32 = HK_TOOLS + TOOLS.len() as i32;
 /// Faster commands make the game disconnect with "too many actions".
 const COMMAND_PAUSE: Duration = Duration::from_millis(300);
 
@@ -57,6 +56,9 @@ const WM_HOTKEYS: u32 = WM_APP + 5;
 const WM_WHEEL: u32 = WM_APP + 6;
 /// A saved search was clicked.
 const WM_TYPE: u32 = WM_APP + 7;
+const WM_BOARD: u32 = WM_APP + 8;
+/// Leaves the board for the settings.
+const WM_SETTINGS: u32 = WM_APP + 9;
 
 const MENU_AUTO: usize = 1;
 const MENU_POE1: usize = 2;
@@ -69,8 +71,10 @@ static CONTROL: AtomicIsize = AtomicIsize::new(0);
 /// The game window that was in front last.
 static GAME: AtomicIsize = AtomicIsize::new(0);
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
-/// The window shows the saved searches instead of prices.
-static SEARCHES: AtomicBool = AtomicBool::new(false);
+/// The window covers the game and shows the menu and the lists, see board.rs, instead of prices.
+static BOARD: AtomicBool = AtomicBool::new(false);
+/// The parts of the window that can be seen, in its pixels. None: not known.
+static SHAPE: Mutex<Option<Vec<[i32; 4]>>> = Mutex::new(None);
 /// Hotkeys that another program already owns.
 static TAKEN: Mutex<Vec<Hotkey>> = Mutex::new(Vec::new());
 
@@ -85,6 +89,8 @@ struct State {
     last_command: Option<Instant>,
     /// Watches the mouse wheel while the game is in front.
     wheel: Option<HHOOK>,
+    /// Tints the game behind the board. A click on it goes back to the game.
+    tint: Option<HWND>,
 }
 
 thread_local! {
@@ -113,8 +119,41 @@ pub fn overlay_visible() -> bool {
     OVERLAY_VISIBLE.load(Ordering::Acquire)
 }
 
-pub fn showing_searches() -> bool {
-    SEARCHES.load(Ordering::Acquire)
+pub fn showing_board() -> bool {
+    BOARD.load(Ordering::Acquire)
+}
+
+/// Shows the menu and the lists over the game and takes the keyboard from it.
+pub fn open_board() {
+    post(WM_BOARD);
+}
+
+/// Closes the board without going back to the game first. `searches`: which page to open.
+pub fn open_settings(searches: bool) {
+    if let Some(control) = hwnd(&CONTROL) {
+        unsafe {
+            let _ = PostMessageW(Some(control), WM_SETTINGS, WPARAM(searches as usize), LPARAM(0));
+        }
+    }
+}
+
+/// Cuts the window down to these parts, so that the game is visible and can be clicked around them.
+pub fn shape_board(parts: Vec<[i32; 4]>) {
+    let Some(overlay) = hwnd(&OVERLAY).filter(|_| showing_board()) else { return };
+    if SHAPE.lock().unwrap().as_ref() == Some(&parts) {
+        return;
+    }
+    unsafe {
+        let whole = CreateRectRgn(0, 0, 0, 0);
+        for [left, top, right, bottom] in &parts {
+            let part = CreateRectRgn(*left, *top, *right, *bottom);
+            CombineRgn(Some(whole), Some(whole), Some(part), RGN_OR);
+            let _ = DeleteObject(part.into());
+        }
+        // The system owns the region from here on.
+        SetWindowRgn(overlay, Some(whole), true);
+    }
+    *SHAPE.lock().unwrap() = Some(parts);
 }
 
 /// Closes the list and types one of its searches, numbered through all lists.
@@ -161,7 +200,7 @@ pub fn focus_overlay() {
 pub fn focus_game() {
     if let Some(game) = hwnd(&GAME) {
         unsafe {
-            let _ = SetForegroundWindow(game);
+            let _ = bring_to_front(game);
         }
     }
 }
@@ -202,6 +241,7 @@ unsafe fn run(events: Sender<Event>) {
             cursor_at_press: POINT::default(),
             last_command: None,
             wheel: None,
+            tint: None,
         }));
 
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -228,6 +268,7 @@ unsafe fn run(events: Sender<Event>) {
         )
         .expect("cannot create the control window");
         CONTROL.store(control.0 as isize, Ordering::Release);
+        STATE.with_borrow_mut(|s| s.as_mut().map(|state| state.tint = create_tint(instance)));
 
         let mut tray = tray_data(control);
         let _ = Shell_NotifyIconW(NIM_ADD, &tray);
@@ -255,6 +296,59 @@ unsafe fn run(events: Sender<Event>) {
         let _ = Shell_NotifyIconW(NIM_DELETE, &tray);
         std::process::exit(0);
     }
+}
+
+/// The background of the Electron version: rgba(129, 139, 149, 0.15).
+unsafe fn create_tint(instance: HINSTANCE) -> Option<HWND> {
+    unsafe {
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(tint_proc),
+            hInstance: instance,
+            lpszClassName: w!("UnawakenedTint"),
+            hbrBackground: CreateSolidBrush(COLORREF(0x95_8B_81)),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+        let tint = CreateWindowExW(style, class.lpszClassName, None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None).ok()?;
+        SetLayeredWindowAttributes(tint, COLORREF(0), 38, LWA_ALPHA).ok()?;
+        Some(tint)
+    }
+}
+
+unsafe extern "system" fn tint_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        if msg == WM_LBUTTONUP {
+            close_overlay();
+            return LRESULT(0);
+        }
+        DefWindowProcW(window, msg, wparam, lparam)
+    }
+}
+
+/// On a desktop that is not shown, no window is ever in front. Development builds can be tried there:
+/// with this variable set, the window we last put in front counts, and at first the game.
+#[cfg(debug_assertions)]
+static PRETENDED: std::sync::LazyLock<Option<AtomicIsize>> =
+    std::sync::LazyLock::new(|| std::env::var_os("UNAWAKENED_HIDDEN_DESKTOP").map(|_| AtomicIsize::new(0)));
+
+unsafe fn front() -> HWND {
+    unsafe {
+        #[cfg(debug_assertions)]
+        if let Some(pretended) = &*PRETENDED {
+            return hwnd(pretended).unwrap_or_else(|| FindWindowW(None, w!("Path of Exile")).unwrap_or_default());
+        }
+        GetForegroundWindow()
+    }
+}
+
+unsafe fn bring_to_front(window: HWND) -> BOOL {
+    #[cfg(debug_assertions)]
+    if let Some(pretended) = &*PRETENDED {
+        pretended.store(window.0 as isize, Ordering::Release);
+    }
+    unsafe { SetForegroundWindow(window) }
 }
 
 unsafe extern "system" fn on_foreground(
@@ -296,7 +390,7 @@ fn is_poe_process(window: HWND) -> bool {
 
 unsafe fn update_foreground() {
     unsafe {
-        let foreground = GetForegroundWindow();
+        let foreground = front();
         // Between two windows there is none for a moment.
         if foreground.is_invalid() {
             return;
@@ -320,6 +414,10 @@ unsafe fn update_foreground() {
                 }
             }
             if active != state.active {
+                // The player clicked the game or went back to it.
+                if active.is_some() && showing_board() {
+                    set_visible(state, false);
+                }
                 state.active = active;
                 register_hotkeys(active.is_some());
                 watch_wheel(state);
@@ -337,7 +435,7 @@ unsafe fn register_hotkeys(on: bool) {
         let Some(control) = hwnd(&CONTROL) else { return };
         if on {
             let mut taken = Vec::new();
-            for (id, hotkey) in settings::with(|settings| settings.hotkeys()).into_iter().enumerate() {
+            for (id, hotkey) in settings::with(|settings| settings.working_hotkeys()).into_iter().enumerate() {
                 let Some(hotkey @ Hotkey { ctrl, shift, alt, key }) = hotkey else { continue };
                 let mut modifiers = MOD_NOREPEAT;
                 for (on, flag) in [(ctrl, MOD_CONTROL), (shift, MOD_SHIFT), (alt, MOD_ALT)] {
@@ -414,11 +512,15 @@ unsafe fn set_visible(state: &State, visible: bool) {
         if visible {
             let Some(area) = state.game_window.and_then(client_area) else { return };
             let scale = dpi_scale(overlay) * settings::current().zoom as f32 / 100.0;
-            let (x, y, width, height) = if showing_searches() {
-                list_rect(area, settings::with(crate::ui::search_list_size), scale)
+            let board = showing_board();
+            let (x, y, width, height) = if board {
+                (area.left, area.top, area.right - area.left, area.bottom - area.top)
             } else {
                 overlay_rect(area, state.cursor_at_press, scale)
             };
+            // Nothing of the board can be seen until it is drawn; prices fill their window.
+            SetWindowRgn(overlay, board.then(|| CreateRectRgn(0, 0, 0, 0)), false);
+            *SHAPE.lock().unwrap() = None;
             let _ = SetWindowPos(
                 overlay,
                 Some(HWND_TOPMOST),
@@ -429,7 +531,15 @@ unsafe fn set_visible(state: &State, visible: bool) {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             // The size may be the same as before while the content is not.
-            let _ = InvalidateRect(Some(overlay), None, false);
+            crate::window::redraw_overlay();
+            if let Some(tint) = state.tint {
+                if board {
+                    // Right behind the overlay.
+                    let _ = SetWindowPos(tint, Some(overlay), x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                } else {
+                    let _ = ShowWindow(tint, SW_HIDE);
+                }
+            }
             // Escape belongs to the overlay only while it is on screen.
             if !OVERLAY_VISIBLE.swap(true, Ordering::AcqRel) {
                 let _ = RegisterHotKey(Some(control), HK_CLOSE, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
@@ -438,6 +548,9 @@ unsafe fn set_visible(state: &State, visible: bool) {
             let _ = UnregisterHotKey(Some(control), HK_CLOSE);
             set_focusable(overlay, false);
             let _ = ShowWindow(overlay, SW_HIDE);
+            if let Some(tint) = state.tint {
+                let _ = ShowWindow(tint, SW_HIDE);
+            }
             let _ = state.events.send(Event::Hidden);
         }
     }
@@ -464,7 +577,7 @@ unsafe fn take_focus() {
     unsafe {
         if let Some(overlay) = hwnd(&OVERLAY) {
             set_focusable(overlay, true);
-            let _ = SetForegroundWindow(overlay);
+            let _ = bring_to_front(overlay);
         }
     }
 }
@@ -503,24 +616,15 @@ fn overlay_rect(game: RECT, cursor: POINT, scale: f32) -> (i32, i32, i32, i32) {
     (x.clamp(game.left, game.right - width), game.top, width, height)
 }
 
-/// Beside the stash, a little below the top, and no higher than its content.
-fn list_rect(game: RECT, size: [f32; 2], scale: f32) -> (i32, i32, i32, i32) {
-    let (game_width, game_height) = (game.right - game.left, game.bottom - game.top);
-    let top = game_height / 8;
-    let width = ((size[0] * scale) as i32).min(game_width);
-    let height = ((size[1] * scale).ceil() as i32).min(game_height * 3 / 4);
-    let x = (game.left + game_height * 370 / 600).min(game.right - width);
-    (x, game.top + top, width, height)
-}
-
 unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
             WM_TIMER => update_foreground(),
             WM_HOTKEY => on_hotkey(wparam.0 as i32),
             WM_SHOW_OVERLAY => STATE.with_borrow(|s| {
-                if let Some(state) = s && state.active.is_some() {
-                    SEARCHES.store(false, Ordering::Release);
+                // An item pasted into the board is looked up while the game is not in front.
+                if let Some(state) = s && (state.active.is_some() || overlay_visible()) {
+                    BOARD.store(false, Ordering::Release);
                     set_visible(state, true);
                 }
             }),
@@ -534,7 +638,13 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             WM_WHEEL => change_tab(wparam.0 != 0, POINT { x: lparam.0 as i32, y: (lparam.0 >> 32) as i32 }),
             WM_TYPE => {
                 close_overlay();
+                wait_for_game();
                 run_typed(settings::with(|settings| settings.commands.len()) + wparam.0);
+            }
+            WM_BOARD => show_board(),
+            WM_SETTINGS => {
+                STATE.with_borrow(|s| s.as_ref().map(|state| set_visible(state, false)));
+                crate::window::open_settings(true, wparam.0 != 0);
             }
             WM_HIDE_OVERLAY => close_overlay(),
             WM_FOCUS_OVERLAY if overlay_visible() => take_focus(),
@@ -548,26 +658,41 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
 
 unsafe fn close_overlay() {
     unsafe {
-        let overlay_had_focus = hwnd(&OVERLAY) == Some(GetForegroundWindow());
+        let overlay_had_focus = hwnd(&OVERLAY) == Some(front());
         let game = STATE.with_borrow(|s| {
             let state = s.as_ref()?;
             set_visible(state, false);
             state.game_window
         });
         if let Some(game) = game && overlay_had_focus {
-            let _ = SetForegroundWindow(game);
+            let _ = bring_to_front(game);
         }
     }
 }
 
-/// Opens the saved searches, or closes them again.
-unsafe fn toggle_searches() {
+unsafe fn show_board() {
     unsafe {
-        if overlay_visible() && showing_searches() {
-            return close_overlay();
+        STATE.with_borrow_mut(|s| {
+            let Some(state) = s else { return };
+            // Decides on which side a pasted item is shown.
+            let _ = GetCursorPos(&mut state.cursor_at_press);
+            BOARD.store(true, Ordering::Release);
+            set_visible(state, true);
+        });
+        if overlay_visible() {
+            take_focus();
         }
-        SEARCHES.store(true, Ordering::Release);
-        STATE.with_borrow(|s| s.as_ref().map(|state| set_visible(state, true)));
+    }
+}
+
+/// Keys go to the window in front, and the game needs a moment to get there.
+unsafe fn wait_for_game() {
+    for _ in 0..20 {
+        unsafe { update_foreground() };
+        if STATE.with_borrow(|s| s.as_ref().is_some_and(|state| state.active.is_some())) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -600,14 +725,15 @@ unsafe fn on_hotkey(id: i32) {
                 let _ = state.events.send(Event::PriceCheck { game });
             }),
             HK_CLOSE => close_overlay(),
-            // The price window closes by itself, because the game loses the focus.
-            HK_SETTINGS => crate::window::open_settings(true),
-            id if (HK_TOOLS..HK_SEARCHES).contains(&id) => STATE.with_borrow(|s| {
+            // Settings that are still open come first, like in the Electron version.
+            HK_SETTINGS if crate::window::settings_open() => crate::window::open_settings(true, false),
+            HK_SETTINGS if overlay_visible() && showing_board() => close_overlay(),
+            HK_SETTINGS => show_board(),
+            id if (HK_TOOLS..HK_TYPED).contains(&id) => STATE.with_borrow(|s| {
                 let Some(state) = s else { return };
                 let Some((game, _)) = state.active else { return };
                 let _ = state.events.send(Event::Tool { game, tool: TOOLS[(id - HK_TOOLS) as usize] });
             }),
-            HK_SEARCHES => toggle_searches(),
             id if id >= HK_TYPED => run_typed((id - HK_TYPED) as usize),
             _ => {}
         }
@@ -648,7 +774,7 @@ unsafe fn tray_menu(window: HWND) {
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
         // Without this the menu stays open when the user clicks elsewhere.
-        let _ = SetForegroundWindow(window);
+        let _ = bring_to_front(window);
         let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, at.x, at.y, None, window, None);
         let _ = DestroyMenu(menu);
 
@@ -657,7 +783,7 @@ unsafe fn tray_menu(window: HWND) {
             MENU_POE1 => Some(Game::Poe1),
             MENU_POE2 => Some(Game::Poe2),
             MENU_SETTINGS => {
-                crate::window::open_settings(false);
+                crate::window::open_settings(false, false);
                 return;
             }
             MENU_QUIT => {
@@ -697,15 +823,6 @@ mod tests {
         let (x, y) = (-1500, 700);
         let packed = (y as isize) << 32 | x as u32 as isize;
         assert_eq!((packed as i32, (packed >> 32) as i32), (x, y));
-    }
-
-    #[test]
-    fn the_list_is_beside_the_stash() {
-        assert_eq!(list_rect(GAME, [280.0, 200.0], 1.0), (100 + 666, 50 + 135, 280, 200));
-        // A long list scrolls instead of leaving the game window.
-        let small = RECT { left: 0, top: 0, right: 800, bottom: 600 };
-        let (x, y, width, height) = list_rect(small, [280.0, 5000.0], 2.0);
-        assert!(x + width <= 800 && y + height <= 600);
     }
 
     #[test]

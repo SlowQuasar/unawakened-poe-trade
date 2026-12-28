@@ -1,6 +1,7 @@
 //! The price window and the settings window: connects winit, egui and the CPU renderer.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Theme, Window, WindowAttributes, WindowId, WindowLevel};
@@ -26,17 +28,34 @@ const FRAME: Duration = Duration::from_millis(16);
 enum Message {
     /// egui asks for this window to be drawn again at this time.
     Repaint(WindowId, Instant),
-    /// Whether closing them goes back to the game.
-    OpenSettings(bool),
+    OpenSettings {
+        /// Whether closing them goes back to the game.
+        from_game: bool,
+        searches: bool,
+    },
     RedrawSettings,
+    RedrawOverlay,
 }
 
 static MESSAGES: OnceLock<EventLoopProxy<Message>> = OnceLock::new();
 
-/// Opens the settings window, or brings it to the front. Works from every thread.
-pub fn open_settings(from_game: bool) {
+static SETTINGS_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub fn settings_open() -> bool {
+    SETTINGS_OPEN.load(Ordering::Acquire)
+}
+
+/// The overlay shows something else now. Works from every thread.
+pub fn redraw_overlay() {
     if let Some(messages) = MESSAGES.get() {
-        let _ = messages.send_event(Message::OpenSettings(from_game));
+        let _ = messages.send_event(Message::RedrawOverlay);
+    }
+}
+
+/// Opens the settings window, or brings it to the front. Works from every thread.
+pub fn open_settings(from_game: bool, searches: bool) {
+    if let Some(messages) = MESSAGES.get() {
+        let _ = messages.send_event(Message::OpenSettings { from_game, searches });
     }
 }
 
@@ -112,7 +131,7 @@ fn create_prices(event_loop: &ActiveEventLoop) -> Prices {
 }
 
 /// In the middle of the screen the price window is on, which is the one with the game.
-fn create_settings(event_loop: &ActiveEventLoop, prices: &Window, from_game: bool) -> Result<Settings, winit::error::OsError> {
+fn create_settings(event_loop: &ActiveEventLoop, prices: &Window, from_game: bool, searches: bool) -> Result<Settings, winit::error::OsError> {
     let monitor = prices.current_monitor().or_else(|| event_loop.primary_monitor());
     let zoom = settings::current().zoom as f32 / 100.0;
     let scale = monitor.as_ref().map_or(1.0, |monitor| monitor.scale_factor() as f32) * zoom;
@@ -135,7 +154,7 @@ fn create_settings(event_loop: &ActiveEventLoop, prices: &Window, from_game: boo
     // Kept while the window is open, so the size buttons stay under the pointer.
     surface.egui.set_zoom_factor(zoom);
     surface.window.focus_window();
-    Ok(Settings { surface, ui: settings_ui::Screen::new(), from_game })
+    Ok(Settings { surface, ui: settings_ui::Screen::new(searches), from_game })
 }
 
 impl App {
@@ -145,6 +164,7 @@ impl App {
 
     fn close_settings(&mut self, outcome: Outcome) {
         let Some(Settings { surface, ui, from_game }) = self.settings.take() else { return };
+        SETTINGS_OPEN.store(false, Ordering::Release);
         if outcome == Outcome::Save {
             ui.save();
             if let Some(prices) = &self.prices {
@@ -153,7 +173,12 @@ impl App {
         }
         // Before the window is gone, while we may still choose what comes to the front.
         if from_game && surface.window.has_focus() {
-            platform::focus_game();
+            // The buttons lead back to the menu they were opened from.
+            if outcome == Outcome::Leave {
+                platform::focus_game();
+            } else {
+                platform::open_board();
+            }
         }
         drop(surface);
     }
@@ -164,7 +189,7 @@ impl ApplicationHandler<Message> for App {
         if self.prices.is_none() {
             self.prices = Some(create_prices(event_loop));
             if std::env::args().any(|argument| argument == "--settings") {
-                open_settings(false);
+                open_settings(false, false);
             }
         }
     }
@@ -187,15 +212,24 @@ impl ApplicationHandler<Message> for App {
                 }
                 return;
             }
-            Message::OpenSettings(from_game) => {
+            Message::RedrawOverlay => {
+                if let Some(prices) = &self.prices {
+                    prices.surface.window.request_redraw();
+                }
+                return;
+            }
+            Message::OpenSettings { from_game, searches } => {
                 match (&mut self.settings, &self.prices) {
                     (Some(open), _) => {
                         open.from_game = from_game;
                         open.surface.window.set_minimized(false);
                         open.surface.window.focus_window();
                     }
-                    (None, Some(prices)) => match create_settings(event_loop, &prices.surface.window, from_game) {
-                        Ok(settings) => self.settings = Some(settings),
+                    (None, Some(prices)) => match create_settings(event_loop, &prices.surface.window, from_game, searches) {
+                        Ok(settings) => {
+                            self.settings = Some(settings);
+                            SETTINGS_OPEN.store(true, Ordering::Release);
+                        }
                         Err(error) => eprintln!("cannot open the settings: {error}"),
                     },
                     (None, None) => {}
@@ -236,7 +270,17 @@ impl ApplicationHandler<Message> for App {
         }
         let Some(prices) = self.prices.as_mut().filter(|prices| prices.surface.window.id() == id) else { return };
         match event {
-            WindowEvent::RedrawRequested => prices.surface.draw(|ui| prices.ui.ui(ui)),
+            WindowEvent::RedrawRequested => {
+                prices.surface.draw(|ui| prices.ui.ui(ui));
+                if platform::showing_board() {
+                    let scale = prices.surface.egui.pixels_per_point();
+                    let pixels = |rect: &egui::Rect| {
+                        let (min, max) = (rect.min * scale, rect.max * scale);
+                        [min.x.round() as i32, min.y.round() as i32, max.x.round() as i32, max.y.round() as i32]
+                    };
+                    platform::shape_board(prices.ui.board_shape().iter().map(pixels).collect());
+                }
+            }
             // Closing is done from the tray; Alt+F4 only hides the overlay.
             WindowEvent::CloseRequested => platform::hide_overlay(),
             event => prices.surface.handle(event_loop, &event),
@@ -274,6 +318,14 @@ impl Surface {
     }
 
     fn handle(&mut self, event_loop: &ActiveEventLoop, event: &WindowEvent) {
+        // egui-winit only knows what was copied in this window.
+        if let WindowEvent::KeyboardInput { event: key, .. } = event
+            && key.state.is_pressed()
+            && key.physical_key == PhysicalKey::Code(KeyCode::KeyV)
+            && let Some(text) = crate::clipboard::read_text()
+        {
+            self.input.set_clipboard_text(text);
+        }
         if self.input.on_window_event(&self.window, event).repaint {
             self.redraw_at(event_loop, Instant::now());
         }
@@ -301,6 +353,11 @@ impl Surface {
         self.drawn_at = Some(Instant::now());
         let input = self.input.take_egui_input(&self.window);
         let mut output = self.egui.run_ui(input, run);
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                crate::chat::write_text(self.hwnd, text);
+            }
+        }
         self.input.handle_platform_output(&self.window, output.platform_output);
 
         let (width, height) = (size.width as usize, size.height as usize);
