@@ -47,11 +47,13 @@ function main() {
   const target = path.join(native, 'target-rel');
   // The program keeps the places of its sources for messages; those would show the user's name.
   const cargoHome = process.env.CARGO_HOME ?? path.join(homedir(), '.cargo');
-  const remap = [`--remap-path-prefix=${cargoHome}=cargo`, `--remap-path-prefix=${root}=.`].join('\x1f');
+  // With its own C runtime it also starts where the Visual C++ package is not installed.
+  const flags = ['-Ctarget-feature=+crt-static', `--remap-path-prefix=${cargoHome}=cargo`, `--remap-path-prefix=${root}=.`].join('\x1f');
   execFileSync('cargo', ['build', '--release', '-p', 'unawakened-native', '--features', 'admin'],
-    { cwd: native, stdio: 'inherit', env: { ...process.env, CARGO_TARGET_DIR: target, CARGO_ENCODED_RUSTFLAGS: remap } });
+    { cwd: native, stdio: 'inherit', env: { ...process.env, CARGO_TARGET_DIR: target, CARGO_ENCODED_RUSTFLAGS: flags } });
   const built = path.join(target, 'release/unawakened-native.exe');
   if (readFileSync(built).includes(path.basename(homedir()))) throw new Error('The program contains the name of the user folder');
+  if (/vcruntime\d+\.dll/i.test(readFileSync(built, 'latin1'))) throw new Error('The program needs the Visual C++ package');
 
   rmSync(dist, { recursive: true, force: true });
   mkdirSync(dist);
