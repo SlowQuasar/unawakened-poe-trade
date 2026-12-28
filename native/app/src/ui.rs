@@ -850,11 +850,13 @@ fn progress(elapsed: Duration, usual: Option<Duration>) -> String {
     text
 }
 
-fn countdown(left: Duration) -> String {
+fn countdown(left: Duration, again: bool) -> String {
     let seconds = left.as_secs_f32().ceil();
-    match t("ko", "en") {
-        "en" => format!("Request limit of the trade site reached. You can search again in {seconds} s."),
-        _ => format!("거래소 요청 한도에 도달했습니다. {seconds}초 뒤에 다시 검색할 수 있습니다."),
+    match (t("ko", "en"), again) {
+        ("en", true) => format!("Request limit of the trade site reached. Searches again in {seconds} s."),
+        ("en", false) => format!("Request limit of the trade site reached. You can search again in {seconds} s."),
+        (_, true) => format!("거래소 요청 한도에 도달했습니다. {seconds}초 뒤에 자동으로 다시 검색합니다."),
+        (_, false) => format!("거래소 요청 한도에 도달했습니다. {seconds}초 뒤에 다시 검색할 수 있습니다."),
     }
 }
 
@@ -870,14 +872,14 @@ fn results(ui: &mut Ui, view: &View, icons: &Icons) -> bool {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
             ui.label(muted(progress(since.elapsed(), view.usual)));
         }
-        Search::Limited(until) => {
+        Search::Limited { until, again } => {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 ui.label(muted(t("이제 다시 검색할 수 있습니다.", "You can search again now.")));
             } else {
                 // Again when the number changes.
                 ui.ctx().request_repaint_after(Duration::from_nanos(left.subsec_nanos().max(1_000_000).into()));
-                ui.colored_label(WARNING, countdown(left));
+                ui.colored_label(WARNING, countdown(left, again.is_some()));
             }
         }
         Search::Failed(error) => {
@@ -1201,10 +1203,20 @@ impl Overlay {
             view.league = Some(league);
             search = view.filters.as_ref().is_some_and(Filters::auto_search);
         }
+        // Closing the window forgets the search, so this only happens while the item is on the screen.
+        let mut again = false;
+        if let Search::Limited { until, again: wanted } = &mut view.search
+            && !search
+            && Instant::now() >= *until
+            && let Some(wanted) = wanted.take()
+            && view.filters.as_ref().is_some_and(Filters::can_search)
+        {
+            (search, exchange, again) = (true, wanted, true);
+        }
         if search {
             // Shown at once, so a second click cannot queue the same search.
             view.search = Search::Running(Instant::now());
-            let _ = self.jobs.send(Job::Search { exchange });
+            let _ = self.jobs.send(Job::Search { exchange, again });
             ui.ctx().request_repaint();
         }
     }
@@ -1323,8 +1335,8 @@ mod tests {
             View { notice: Some("오류".into()), game: Some(Game::Poe1), ..Default::default() },
             loaded(Search::Idle),
             loaded(Search::Running(Instant::now())),
-            loaded(Search::Limited(Instant::now())),
-            loaded(Search::Limited(Instant::now() + Duration::from_secs(8))),
+            loaded(Search::Limited { until: Instant::now(), again: None }),
+            loaded(Search::Limited { until: Instant::now() + Duration::from_secs(8), again: Some(true) }),
             loaded(Search::Failed("요청 한도에 도달했습니다.".into())),
             View { candidates: vec![("가".into(), "A".into())], filters: None, ..loaded(Search::Idle) },
             View { rates: Some(Rates { league: "Standard".into(), values: vec![("chaos", 180.0)] }), ..loaded(Search::Running(Instant::now())) },
@@ -1334,7 +1346,7 @@ mod tests {
             loaded(Search::Done { total: 120, page: String::new(), listings: listings() }),
         ];
         for view in phases {
-            let timed = matches!(view.search, Search::Running(_) | Search::Limited(_));
+            let timed = matches!(view.search, Search::Running(_) | Search::Limited { .. });
             let ctx = egui::Context::default();
             let (jobs, queue) = mpsc::channel();
             let mut overlay = Overlay::new(Shared::new(view.into()), jobs);
@@ -1346,6 +1358,27 @@ mod tests {
             assert!(timed || !ctx.has_requested_repaint(), "must settle instead of repainting forever");
             assert!(queue.try_recv().is_err());
         }
+    }
+
+    #[test]
+    fn searches_again_once_after_the_limit() {
+        let jobs_for = |again, wait, filters: bool| {
+            let mut view = loaded(Search::Limited { until: Instant::now() + Duration::from_secs(wait), again });
+            if !filters {
+                view.filters = None;
+            }
+            let (jobs, queue) = mpsc::channel();
+            let mut overlay = Overlay::new(Shared::new(view.into()), jobs);
+            let ctx = egui::Context::default();
+            for _ in 0..5 {
+                frame(&ctx, vec![], |ui| overlay.ui(ui));
+            }
+            queue.try_iter().collect::<Vec<_>>()
+        };
+        assert!(matches!(jobs_for(Some(false), 0, true)[..], [Job::Search { exchange: false, again: true }]));
+        assert!(jobs_for(Some(false), 9, true).is_empty());
+        assert!(jobs_for(None, 0, true).is_empty());
+        assert!(jobs_for(Some(true), 0, false).is_empty());
     }
 
     fn wheel_up() -> Event {
@@ -1500,7 +1533,7 @@ mod tests {
         }
         for (name, search) in [
             ("running", Search::Running(Instant::now() - Duration::from_millis(1240))),
-            ("limited", Search::Limited(Instant::now() + Duration::from_secs(8))),
+            ("limited", Search::Limited { until: Instant::now() + Duration::from_secs(8), again: Some(true) }),
         ] {
             let mut overlay = load(Game::Poe2, "data/poe2/ko", "poe2/rare-gloves-armour.txt");
             {

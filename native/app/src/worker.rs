@@ -30,8 +30,12 @@ pub enum Search {
     /// Currency exchange offers, grouped by currency, the best price first.
     Offers(Vec<Offer>),
     Failed(String),
-    /// The trade site takes no more requests before this time.
-    Limited(Instant),
+    /// The trade site takes no more requests before `until`.
+    Limited {
+        until: Instant,
+        /// Searches on its own then, with this `exchange`. Only once, so it cannot go on forever.
+        again: Option<bool>,
+    },
 }
 
 #[derive(Default)]
@@ -105,7 +109,8 @@ pub enum Job {
     Platform(Event),
     /// Search again, for example after another league was picked.
     /// Currency goes to the exchange if `exchange` is set, otherwise to the item listings.
-    Search { exchange: bool },
+    /// `again` marks the search that follows the request limit on its own.
+    Search { exchange: bool, again: bool },
     /// The language or the trade site was changed in the settings.
     Reload,
     /// The user recognised an unidentified unique, given by its English name.
@@ -158,7 +163,7 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
                         view.search = Search::Idle;
                         view.revision += 1;
                     }),
-                    Job::Search { exchange } => worker.search(exchange),
+                    Job::Search { exchange, again } => worker.search(exchange, again),
                     Job::Reload => worker.reload(),
                     Job::Leagues => worker.list_leagues(),
                     Job::Identify(name) => worker.identify(&name),
@@ -218,10 +223,10 @@ fn drop_stale(pending: &mut VecDeque<Job>) {
     *pending = kept;
 }
 
-fn failed(error: &trade::Error) -> Search {
+fn failed(error: &trade::Error, again: Option<bool>) -> Search {
     match error {
         // The limiter answers this without asking the site, so trying again too early does no harm.
-        trade::Error::RateLimited { wait } => Search::Limited(Instant::now() + *wait),
+        trade::Error::RateLimited { wait } => Search::Limited { until: Instant::now() + *wait, again },
         _ => Search::Failed(explain(error)),
     }
 }
@@ -463,7 +468,7 @@ impl Worker {
             self.estimate(text);
         }
         if search {
-            self.search(true);
+            self.search(true, false);
         }
     }
 
@@ -487,7 +492,7 @@ impl Worker {
         });
         self.refresh_prices();
         if search {
-            self.search(true);
+            self.search(true, false);
         }
     }
 
@@ -634,7 +639,7 @@ impl Worker {
         self.tags.as_ref()?.get(name).cloned()
     }
 
-    fn search(&mut self, exchange: bool) {
+    fn search(&mut self, exchange: bool, again: bool) {
         let (game, league, query, stackable) = {
             let view = self.view.lock().unwrap();
             let (Some(game), Some(filters)) = (view.game, &view.filters) else { return };
@@ -677,7 +682,7 @@ impl Worker {
             } else {
                 match self.client.exchange(game, &league, &tag, &payments(game, &tag)) {
                     Ok(offers) => Search::Offers(best_offers(offers)),
-                    Err(error) => failed(&error),
+                    Err(error) => failed(&error, (!again).then_some(exchange)),
                 }
             };
             self.update(|view| view.finish(search));
@@ -698,7 +703,7 @@ impl Worker {
         self.update(|view| {
             view.finish(match result {
                 Ok((total, listings, page)) => Search::Done { total, page, listings },
-                Err(error) => failed(&error),
+                Err(error) => failed(&error, (!again).then_some(exchange)),
             });
         });
     }
@@ -730,12 +735,13 @@ mod tests {
         view.finish(Search::Offers(vec![]));
         assert!(near(&view, 1300.0));
         // Neither a repeated search nor a failed one says anything about the next one.
-        for (ms, end) in [(5, Search::Offers(vec![])), (9000, Search::Failed(String::new())), (9000, Search::Limited(Instant::now()))] {
+        for (ms, end) in [(5, Search::Offers(vec![])), (9000, Search::Failed(String::new())), (9000, Search::Limited { until: Instant::now(), again: None })] {
             view.search = ago(ms);
             view.finish(end);
             assert!(near(&view, 1300.0));
         }
-        assert!(matches!(failed(&trade::Error::RateLimited { wait: Duration::from_secs(8) }), Search::Limited(_)));
+        let limited = failed(&trade::Error::RateLimited { wait: Duration::from_secs(8) }, Some(true));
+        assert!(matches!(limited, Search::Limited { again: Some(true), .. }));
     }
 
     #[test]
@@ -743,13 +749,13 @@ mod tests {
         let check = |game| Job::Platform(Event::PriceCheck { game, held: 0 });
         let mut jobs = VecDeque::from([
             check(Game::Poe1),
-            Job::Search { exchange: true },
+            Job::Search { exchange: true, again: false },
             Job::Platform(Event::GameChanged(Game::Poe1)),
             Job::Platform(Event::GameChanged(Game::Poe2)),
             check(Game::Poe2),
             Job::Platform(Event::Hidden),
             check(Game::Poe2),
-            Job::Search { exchange: true },
+            Job::Search { exchange: true, again: false },
         ]);
         drop_stale(&mut jobs);
         assert!(matches!(
@@ -760,9 +766,9 @@ mod tests {
             ]
         ));
 
-        let mut jobs = VecDeque::from([Job::Search { exchange: true }, Job::Search { exchange: false }]);
+        let mut jobs = VecDeque::from([Job::Search { exchange: true, again: false }, Job::Search { exchange: false, again: false }]);
         drop_stale(&mut jobs);
-        assert!(matches!(jobs.make_contiguous(), [Job::Search { exchange: false }]));
+        assert!(matches!(jobs.make_contiguous(), [Job::Search { exchange: false, .. }]));
     }
 
     /// Also shows that no lock is taken twice.
@@ -822,7 +828,7 @@ mod tests {
         assert_eq!(page(Tool::Craft, Game::Poe2, "", &"한".repeat(300), false), "https://craftofexile.com/?game=poe2");
 
         let tool = || Job::Platform(Event::Tool { game: Game::Poe1, tool: Tool::Wiki });
-        let mut jobs = VecDeque::from([tool(), Job::Search { exchange: true }, tool()]);
+        let mut jobs = VecDeque::from([tool(), Job::Search { exchange: true, again: false }, tool()]);
         drop_stale(&mut jobs);
         assert_eq!(jobs.len(), 2);
     }
