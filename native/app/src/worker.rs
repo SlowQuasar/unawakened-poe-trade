@@ -19,7 +19,8 @@ use crate::settings::{self, Tool, t};
 pub enum Search {
     #[default]
     Idle,
-    Running,
+    /// Since when.
+    Running(Instant),
     Done {
         total: u64,
         /// Address of the same search on the trade site.
@@ -29,6 +30,8 @@ pub enum Search {
     /// Currency exchange offers, grouped by currency, the best price first.
     Offers(Vec<Offer>),
     Failed(String),
+    /// The trade site takes no more requests before this time.
+    Limited(Instant),
 }
 
 #[derive(Default)]
@@ -41,6 +44,8 @@ pub struct View {
     /// Changes with every item, so the UI can drop what belonged to the last one.
     pub revision: u64,
     pub search: Search,
+    /// How long searches took lately.
+    pub usual: Option<Duration>,
     pub notice: Option<String>,
     /// Uniques an unidentified one could be, by shown and English name.
     pub candidates: Vec<(String, String)>,
@@ -52,6 +57,18 @@ pub struct View {
 }
 
 impl View {
+    /// Shows the result, and learns from it how long a search takes.
+    fn finish(&mut self, search: Search) {
+        if let (Search::Running(since), Search::Done { .. } | Search::Offers(_)) = (&self.search, &search) {
+            let took = since.elapsed();
+            // Anything faster is a repeated search, which asks nobody.
+            if took >= Duration::from_millis(100) {
+                self.usual = Some(self.usual.map_or(took, |usual| usual.mul_f32(0.7) + took.mul_f32(0.3)));
+            }
+        }
+        self.search = search;
+    }
+
     fn forget_prices(&mut self) {
         (self.wanted, self.prices, self.prediction) = Default::default();
     }
@@ -201,6 +218,14 @@ fn drop_stale(pending: &mut VecDeque<Job>) {
     *pending = kept;
 }
 
+fn failed(error: &trade::Error) -> Search {
+    match error {
+        // The limiter answers this without asking the site, so trying again too early does no harm.
+        trade::Error::RateLimited { wait } => Search::Limited(Instant::now() + *wait),
+        _ => Search::Failed(explain(error)),
+    }
+}
+
 fn explain(error: &trade::Error) -> String {
     match error {
         trade::Error::RateLimited { wait } => {
@@ -318,6 +343,7 @@ impl Worker {
             *view = View {
                 game: Some(game),
                 revision: view.revision + 1,
+                usual: view.usual,
                 ..Default::default()
             };
         });
@@ -414,7 +440,7 @@ impl Worker {
         let estimate = parsed.as_ref().is_ok_and(|(item, _)| quotes::can_estimate(item));
         self.update(|view| {
             view.revision += 1;
-            view.search = if search { Search::Running } else { Search::Idle };
+            view.search = if search { Search::Running(Instant::now()) } else { Search::Idle };
             view.candidates = candidates;
             view.forget_prices();
             match parsed {
@@ -456,7 +482,7 @@ impl Worker {
             search = filters.auto_search();
             view.filters = Some(filters);
             view.candidates.clear();
-            view.search = if search { Search::Running } else { Search::Idle };
+            view.search = if search { Search::Running(Instant::now()) } else { Search::Idle };
             view.revision += 1;
         });
         self.refresh_prices();
@@ -633,7 +659,13 @@ impl Worker {
             self.update(|view| view.search = Search::Idle);
             return;
         }
-        self.update(|view| view.search = Search::Running);
+        let started = Instant::now();
+        self.update(|view| {
+            // Goes on counting from when the item was read.
+            if !matches!(view.search, Search::Running(_)) {
+                view.search = Search::Running(started);
+            }
+        });
         // The league may be another one than at the last price check.
         self.refresh_rates();
         self.refresh_prices();
@@ -645,10 +677,10 @@ impl Worker {
             } else {
                 match self.client.exchange(game, &league, &tag, &payments(game, &tag)) {
                     Ok(offers) => Search::Offers(best_offers(offers)),
-                    Err(error) => Search::Failed(explain(&error)),
+                    Err(error) => failed(&error),
                 }
             };
-            self.update(|view| view.search = search);
+            self.update(|view| view.finish(search));
             return;
         }
 
@@ -664,10 +696,10 @@ impl Worker {
             Err(error) => Err(error),
         };
         self.update(|view| {
-            view.search = match result {
+            view.finish(match result {
                 Ok((total, listings, page)) => Search::Done { total, page, listings },
-                Err(error) => Search::Failed(explain(&error)),
-            };
+                Err(error) => failed(&error),
+            });
         });
     }
 }
@@ -685,6 +717,25 @@ mod tests {
         assert_eq!(pick(&["Standard", "HC Covens", "Covens", "Hardcore"]).as_deref(), Some("Covens"));
         assert_eq!(pick(&["Standard", "Hardcore"]).as_deref(), Some("Standard"));
         assert_eq!(pick(&[]), None);
+    }
+
+    #[test]
+    fn learns_how_long_a_search_takes() {
+        let ago = |ms| Search::Running(Instant::now() - Duration::from_millis(ms));
+        let mut view = View { search: ago(1000), ..Default::default() };
+        view.finish(Search::Offers(vec![]));
+        let near = |view: &View, ms: f32| (view.usual.unwrap().as_secs_f32() * 1000.0 - ms).abs() < 50.0;
+        assert!(near(&view, 1000.0));
+        view.search = ago(2000);
+        view.finish(Search::Offers(vec![]));
+        assert!(near(&view, 1300.0));
+        // Neither a repeated search nor a failed one says anything about the next one.
+        for (ms, end) in [(5, Search::Offers(vec![])), (9000, Search::Failed(String::new())), (9000, Search::Limited(Instant::now()))] {
+            view.search = ago(ms);
+            view.finish(end);
+            assert!(near(&view, 1300.0));
+        }
+        assert!(matches!(failed(&trade::Error::RateLimited { wait: Duration::from_secs(8) }), Search::Limited(_)));
     }
 
     #[test]

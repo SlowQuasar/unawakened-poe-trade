@@ -1,5 +1,5 @@
 use std::sync::mpsc::Sender;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::{self, Align, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
 use core_types::StatKind;
@@ -842,6 +842,22 @@ fn market_menu(ui: &mut Ui, filters: &mut Filters) {
     });
 }
 
+fn progress(elapsed: Duration, usual: Option<Duration>) -> String {
+    let mut text = format!("{} {:.1}{}", t("검색 중…", "Searching…"), elapsed.as_secs_f32(), t("초", " s"));
+    if let Some(usual) = usual {
+        text += &format!(" ({} {:.1}{})", t("보통", "usually"), usual.as_secs_f32(), t("초", " s"));
+    }
+    text
+}
+
+fn countdown(left: Duration) -> String {
+    let seconds = left.as_secs_f32().ceil();
+    match t("ko", "en") {
+        "en" => format!("Request limit of the trade site reached. You can search again in {seconds} s."),
+        _ => format!("거래소 요청 한도에 도달했습니다. {seconds}초 뒤에 다시 검색할 수 있습니다."),
+    }
+}
+
 /// Returns true when the user asks for the item listings instead of the exchange.
 fn results(ui: &mut Ui, view: &View, icons: &Icons) -> bool {
     match &view.search {
@@ -850,8 +866,19 @@ fn results(ui: &mut Ui, view: &View, icons: &Icons) -> bool {
                 ui.label(muted(t("비교할 조건을 고르고 검색을 누르세요.", "Choose what to compare, then press Search.")));
             }
         }
-        Search::Running => {
-            ui.label(muted(t("검색 중…", "Searching…")));
+        Search::Running(since) => {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            ui.label(muted(progress(since.elapsed(), view.usual)));
+        }
+        Search::Limited(until) => {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                ui.label(muted(t("이제 다시 검색할 수 있습니다.", "You can search again now.")));
+            } else {
+                // Again when the number changes.
+                ui.ctx().request_repaint_after(Duration::from_nanos(left.subsec_nanos().max(1_000_000).into()));
+                ui.colored_label(WARNING, countdown(left));
+            }
         }
         Search::Failed(error) => {
             ui.colored_label(ERROR, error);
@@ -1023,7 +1050,7 @@ fn ago(time: &str, now: i64) -> Option<String> {
 
 /// Search button, number of results and the link to the site. Returns true when a search was asked for.
 fn search_row(ui: &mut Ui, filters: &mut Filters, search: &Search, fields: &mut Fields) -> bool {
-    let ready = filters.can_search() && !matches!(search, Search::Running);
+    let ready = filters.can_search() && !matches!(search, Search::Running(_));
     ui.horizontal(|ui| {
         let button = egui::Button::new(t("검색", "Search")).min_size(vec2(80.0, 28.0));
         let clicked = ui.add_enabled(ready, button).clicked();
@@ -1162,7 +1189,7 @@ impl Overlay {
         if let Some(name) = identified {
             // Cleared at once, so a second click cannot pick another one.
             view.candidates.clear();
-            view.search = Search::Running;
+            view.search = Search::Running(Instant::now());
             let _ = self.jobs.send(Job::Identify(name));
         }
         if let Some(league) = picked {
@@ -1176,7 +1203,7 @@ impl Overlay {
         }
         if search {
             // Shown at once, so a second click cannot queue the same search.
-            view.search = Search::Running;
+            view.search = Search::Running(Instant::now());
             let _ = self.jobs.send(Job::Search { exchange });
             ui.ctx().request_repaint();
         }
@@ -1295,16 +1322,19 @@ mod tests {
             View::default(),
             View { notice: Some("오류".into()), game: Some(Game::Poe1), ..Default::default() },
             loaded(Search::Idle),
-            loaded(Search::Running),
+            loaded(Search::Running(Instant::now())),
+            loaded(Search::Limited(Instant::now())),
+            loaded(Search::Limited(Instant::now() + Duration::from_secs(8))),
             loaded(Search::Failed("요청 한도에 도달했습니다.".into())),
             View { candidates: vec![("가".into(), "A".into())], filters: None, ..loaded(Search::Idle) },
-            View { rates: Some(Rates { league: "Standard".into(), values: vec![("chaos", 180.0)] }), ..loaded(Search::Running) },
+            View { rates: Some(Rates { league: "Standard".into(), values: vec![("chaos", 180.0)] }), ..loaded(Search::Running(Instant::now())) },
             loaded(Search::Offers(vec![])),
             loaded(Search::Offers(offers())),
             loaded(Search::Done { total: 0, page: String::new(), listings: vec![] }),
             loaded(Search::Done { total: 120, page: String::new(), listings: listings() }),
         ];
         for view in phases {
+            let timed = matches!(view.search, Search::Running(_) | Search::Limited(_));
             let ctx = egui::Context::default();
             let (jobs, queue) = mpsc::channel();
             let mut overlay = Overlay::new(Shared::new(view.into()), jobs);
@@ -1312,7 +1342,8 @@ mod tests {
                 frame(&ctx, vec![], |ui| overlay.ui(ui));
                 assert_eq!(ctx.memory(|m| m.focused()), None);
             }
-            assert!(!ctx.has_requested_repaint(), "must settle instead of repainting forever");
+            // A search that runs shows its time.
+            assert!(timed || !ctx.has_requested_repaint(), "must settle instead of repainting forever");
             assert!(queue.try_recv().is_err());
         }
     }
@@ -1465,6 +1496,17 @@ mod tests {
             ("currency", Game::Poe2, "data/poe2/ko", "poe2/currency-gnawed-rib.txt"),
         ] {
             let mut overlay = load(game, data, file);
+            crate::snapshot::save(name, &mut |ui| overlay.ui(ui), [575, 850], 1.25);
+        }
+        for (name, search) in [
+            ("running", Search::Running(Instant::now() - Duration::from_millis(1240))),
+            ("limited", Search::Limited(Instant::now() + Duration::from_secs(8))),
+        ] {
+            let mut overlay = load(Game::Poe2, "data/poe2/ko", "poe2/rare-gloves-armour.txt");
+            {
+                let mut view = overlay.view.lock().unwrap();
+                (view.search, view.usual) = (search, Some(Duration::from_millis(1500)));
+            }
             crate::snapshot::save(name, &mut |ui| overlay.ui(ui), [575, 850], 1.25);
         }
     }
