@@ -6,6 +6,7 @@ mod clipboard;
 mod data;
 mod filters;
 mod font;
+mod notice;
 mod platform;
 mod poe1;
 mod quotes;

@@ -16,7 +16,10 @@ pub const LEAGUES: &str = "PoE1 3.30 · PoE2 1.0";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Not `latest.yml`: that one belongs to the Electron version.
 const MANIFEST: &str = "native.json";
-const PAUSE: Duration = Duration::from_secs(16 * 60 * 60);
+/// The question is one small file, not the limited API of GitHub.
+const PAUSE: Duration = Duration::from_secs(10 * 60);
+/// So many pauses after a failure, so that a broken download is not repeated all day.
+const PAUSES_AFTER_FAILURE: u32 = 6;
 const MAX_SIZE: u64 = 100 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,8 +127,27 @@ fn update() -> Result<(), String> {
     verify(&manifest, &data)?;
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
     install(&program, &data).map_err(|error| error.to_string())?;
-    set(State::Ready(manifest.version));
+    set(State::Ready(manifest.version.clone()));
+    crate::notice::update_ready(&manifest.version);
     Ok(())
+}
+
+/// The version that waits for a restart.
+pub fn ready() -> Option<String> {
+    match &*STATE.lock().unwrap() {
+        State::Ready(version) => Some(version.clone()),
+        _ => None,
+    }
+}
+
+/// Whether to ask again after this pause. `waited` counts the pauses since a failure.
+fn due(state: &State, waited: &mut u32) -> bool {
+    *waited = if matches!(state, State::Failed(_)) { *waited + 1 } else { PAUSES_AFTER_FAILURE };
+    let due = *waited >= PAUSES_AFTER_FAILURE;
+    if due {
+        *waited = 0;
+    }
+    due
 }
 
 /// Looks for an update now, unless one is on its way or already waits for the restart.
@@ -152,8 +174,9 @@ pub fn start() {
         let _ = std::fs::remove_file(beside(&program, "new"));
     }
     std::thread::spawn(|| {
+        let mut waited = 0;
         loop {
-            if settings::with(|settings| settings.auto_update) {
+            if due(&state(), &mut waited) && settings::with(|settings| settings.auto_update) {
                 check();
             }
             std::thread::sleep(PAUSE);
@@ -173,6 +196,18 @@ pub fn restart() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_every_pause_but_less_often_after_a_failure() {
+        let mut waited = 0;
+        let latest = State::Latest(SystemTime::now());
+        assert!(due(&State::Unknown, &mut waited) && due(&latest, &mut waited) && due(&latest, &mut waited));
+        let failed = State::Failed(String::new());
+        let asked: Vec<bool> = (0..12).map(|_| due(&failed, &mut waited)).collect();
+        assert_eq!(asked.iter().filter(|due| **due).count(), 2);
+        assert!(!asked[0] && asked[5] && asked[11]);
+        assert!(due(&latest, &mut waited));
+    }
 
     fn manifest(version: &str, file: &str) -> Vec<u8> {
         format!(r#"{{"version":"{version}","file":"{file}","size":3,"sha256":"BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"}}"#).into()

@@ -540,7 +540,7 @@ pub fn t(korean: &'static str, english: &'static str) -> &'static str {
     if ENGLISH.load(Ordering::Relaxed) { english } else { korean }
 }
 
-fn folder() -> Option<PathBuf> {
+pub fn folder() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("unawakened-poe-trade"))
 }
 

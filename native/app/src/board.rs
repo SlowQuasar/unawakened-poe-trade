@@ -7,7 +7,7 @@ use egui::{
 };
 
 use crate::settings::{Anchor, Corner, SEARCHES, Search, SearchList, Settings, t};
-use crate::ui::{BAR, BUTTON, ERROR, MUTED, PANEL, TEXT, muted};
+use crate::ui::{BAR, BUTTON, ERROR, GOLD, MUTED, PANEL, TEXT, muted};
 
 const ROW: f32 = 30.0;
 const HANDLE: f32 = 16.0;
@@ -29,10 +29,14 @@ pub enum Action {
     Paste(String),
     /// Whether to open them at the saved searches.
     Settings(bool),
+    /// Start the new version.
+    Restart,
 }
 
 #[derive(Default)]
 pub struct Board {
+    /// The new version that waits for a restart.
+    pub update: Option<String>,
     moving: Option<Widget>,
     /// Where the widget is while it is dragged. Saved when it is dropped.
     dragged: Option<(Widget, Anchor)>,
@@ -289,6 +293,13 @@ impl Board {
                     *action = Some(Action::Paste(text));
                 }
             }
+            if let Some(version) = &board.update {
+                let text = format!("{version} {}", t("업데이트: 다시 시작", "is ready: restart"));
+                let button = egui::Button::new(RichText::new(text).color(PANEL)).fill(GOLD).stroke(Stroke::NONE);
+                if ui.add(button.min_size(vec2(0.0, ROW))).clicked() {
+                    *action = Some(Action::Restart);
+                }
+            }
         });
         settings.menu = anchor;
         match picked {
@@ -531,10 +542,22 @@ pub mod tests {
         assert!(player.board.paste.is_empty());
     }
 
+    #[test]
+    fn a_new_version_is_offered_in_the_menu() {
+        let mut player = Player::new();
+        let height = player.rect(Widget::Menu).height();
+        player.board.update = Some("2026.12.2".into());
+        player.frame(vec![]);
+        player.frame(vec![]);
+        assert!(player.rect(Widget::Menu).height() > height + ROW);
+        let button = player.rect(Widget::Menu).left_bottom() + vec2(60.0, -18.0);
+        assert_eq!(player.click(button), Some(Action::Restart));
+    }
+
     /// See snapshot.rs for how to run it; it does nothing otherwise.
     #[test]
     fn snapshot() {
-        let (mut board, mut settings) = (Board { moving: Some(Widget::List(0)), adding: true, ..Default::default() }, saved());
+        let (mut board, mut settings) = (Board { moving: Some(Widget::List(0)), update: Some("2026.12.2".into()), ..Default::default() }, saved());
         let mut styled = false;
         let mut draw = |ui: &mut Ui| {
             if !std::mem::replace(&mut styled, true) {

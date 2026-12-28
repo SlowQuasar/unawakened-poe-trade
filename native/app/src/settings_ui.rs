@@ -525,6 +525,7 @@ impl Screen {
             }
         }
         ui.checkbox(&mut self.draft.auto_update, t("자동으로 업데이트", "Update automatically"));
+        hint(ui, t("10분마다 확인하고, 새 버전이 준비되면 알려 줍니다.", "Looks every 10 minutes and tells you when a new version is ready."));
     }
 
     fn commands(&mut self, ui: &mut Ui) {

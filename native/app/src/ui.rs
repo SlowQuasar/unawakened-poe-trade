@@ -1051,6 +1051,7 @@ impl Overlay {
         }
         let before = settings::current();
         let mut now = before.clone();
+        self.board.update = crate::update::ready();
         let action = self.board.ui(ui.ctx(), &mut now);
         if now != before {
             let keys = now.working_hotkeys() != before.working_hotkeys();
@@ -1063,6 +1064,7 @@ impl Overlay {
         match action {
             Some(Action::Search(number)) => platform::search_stash(number),
             Some(Action::Settings(searches)) => platform::open_settings(searches),
+            Some(Action::Restart) => crate::update::restart(),
             Some(Action::Paste(text)) => _ = self.jobs.send(Job::Paste(text)),
             None => {}
         }

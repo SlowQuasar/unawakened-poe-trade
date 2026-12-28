@@ -268,4 +268,8 @@ Section Uninstall
   Delete "$DESKTOP\${NAME}.lnk"
   DeleteRegKey ${ROOT} "${UNINSTALL_KEY}"
   DeleteRegKey ${ROOT} "${KEY}"
+  !ifndef TEST
+    ; The name on its notifications, see notice.rs.
+    DeleteRegKey HKCU "Software\Classes\AppUserModelId\SlowQuasar.UnawakenedPoETrade"
+  !endif
 SectionEnd
