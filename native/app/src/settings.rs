@@ -284,6 +284,11 @@ pub struct Settings {
     /// Keys of the lookups, in the order of [`TOOLS`].
     #[serde(deserialize_with = "usable_keys")]
     pub tool_keys: [Option<Hotkey>; TOOLS.len()],
+    /// The price window closes when the mouse moves away, like in the Electron version.
+    pub auto_close: bool,
+    /// Checks the price in a window that stays all the same.
+    #[serde(deserialize_with = "usable_key")]
+    pub pinned_key: Option<Hotkey>,
     pub searches: Vec<SearchList>,
     pub menu: Anchor,
     /// The menu also names what is on the screen already.
@@ -319,6 +324,8 @@ impl Settings {
             price_key: Hotkey { ctrl: true, shift: false, alt: false, key: 0x44 },
             toggle_key: Hotkey { ctrl: false, shift: true, alt: false, key: 0x20 },
             tool_keys: [None; TOOLS.len()],
+            auto_close: false,
+            pinned_key: None,
             searches: Vec::new(),
             menu: Anchor { pos: Corner::Tl, x: 5.0, y: 5.0 },
             menu_all: false,
@@ -373,7 +380,7 @@ impl Settings {
         let mut used = vec![self.price_key, self.toggle_key];
         let commands = self.commands.iter_mut().map(|command| &mut command.key);
         let searches = self.searches.iter_mut().flat_map(|list| &mut list.entries).map(|search| &mut search.key);
-        for own in self.tool_keys.iter_mut().chain(commands).chain(searches) {
+        for own in self.tool_keys.iter_mut().chain([&mut self.pinned_key]).chain(commands).chain(searches) {
             match *own {
                 Some(key) if used.contains(&key) => *own = None,
                 Some(key) => used.push(key),
@@ -383,13 +390,13 @@ impl Settings {
         self
     }
 
-    /// Every hotkey in the order the platform numbers them: price, toggle, the tools,
+    /// Every hotkey in the order the platform numbers them: price, toggle, the tools, pinned,
     /// the commands, then the searches.
     pub fn hotkeys(&self) -> Vec<Option<Hotkey>> {
         let own = [Some(self.price_key), Some(self.toggle_key)];
         let commands = self.commands.iter().map(|command| command.key);
         let searches = self.searches.iter().flat_map(|list| &list.entries).map(|search| search.key);
-        own.into_iter().chain(self.tool_keys).chain(commands).chain(searches).collect()
+        own.into_iter().chain(self.tool_keys).chain([self.pinned_key]).chain(commands).chain(searches).collect()
     }
 
     /// Like `hotkeys`, without the keys of the lists where they are turned off.
@@ -503,6 +510,7 @@ fn from_electron(text: &str) -> Option<Settings> {
     {
         new.price_key = key;
     }
+    new.pinned_key = price["hotkeyLocked"].as_str().and_then(|key| key.parse().ok());
     new.prediction = price["requestPricePrediction"] == true;
     if let Some(currency) = price["defaultCurrency"].as_str() {
         new.currencies.insert(Game::Poe1.label().into(), currency.into());
@@ -643,11 +651,12 @@ mod tests {
             "widgets":[{"wmType":"menu","anchor":{"pos":"tl","x":2.5,"y":9}},{"wmType":"stash-search","wmTitle":"Map rolling","wmWants":"show","anchor":{"pos":"br","x":43.5,"y":12.75},"enableHotkeys":true,"entries":[
                 {"id":1,"name":"RF","text":"\"!및.*감|력의 4\\d%\"","hotkey":"F3"},{"id":2,"name":"","text":"","hotkey":null}]},
               {"wmType":"stash-search","wmTitle":"Off","enableHotkeys":false,"entries":[{"id":1,"name":"","text":"Fossil","hotkey":"F4"}]},{"wmType":"item-check","maps":{"profile":2,"selectedStats":[
-                {"matcher":"플레이어의 방어도 #% 감폭","decision":"dw-"},{"matcher":"지역에 고유 보스 2마리 등장","decision":"-s-"}]}},{"wmType":"price-check","hotkey":"E","hotkeyHold":"Alt","searchStatRange":0,"showSeller":false}]}"#;
+                {"matcher":"플레이어의 방어도 #% 감폭","decision":"dw-"},{"matcher":"지역에 고유 보스 2마리 등장","decision":"-s-"}]}},{"wmType":"price-check","hotkey":"E","hotkeyHold":"Alt","hotkeyLocked":"Ctrl + Alt + D","searchStatRange":0,"showSeller":false}]}"#;
         let new = from_electron(old).unwrap();
         assert_eq!((new.english, new.global_site, new.range, new.zoom), (false, true, 0, 140));
         assert_eq!((new.price_key.to_string(), new.toggle_key.to_string()), ("Alt + E".into(), "Alt + F2".into()));
         assert_eq!((new.leagues["global PoE1"].as_str(), new.private_league.as_str()), ("Covens (PL123)", "Covens (PL123)"));
+        assert_eq!((new.auto_close, new.pinned_key), (false, "Ctrl + Alt + D".parse().ok()));
         assert_eq!((new.show_seller, new.restore_clipboard, new.auto_update), (false, true, true));
         let commands: Vec<_> = new.commands.iter().map(|c| (c.text.as_str(), c.key.is_some(), c.send)).collect();
         assert_eq!(commands, [("/hideout", true, true), ("@last ty", false, false), ("/a", false, true)]);
@@ -689,7 +698,7 @@ mod tests {
         let settings = Settings { searches, ..Settings::new() }.repaired();
         // F5 belongs to a command already.
         let keys: Vec<_> = settings.hotkeys().into_iter().map(|key| key.map_or(String::new(), |key| key.to_string())).collect();
-        assert_eq!(keys, ["Ctrl + D", "Shift + Space", "", "", "", "", "F5", "F9", "F3", "", "Alt + F"]);
+        assert_eq!(keys, ["Ctrl + D", "Shift + Space", "", "", "", "", "", "F5", "F9", "F3", "", "Alt + F"]);
         assert_eq!(settings.typed(1), Some(Typed::Chat(Command::new("/exit", "F9"))));
         assert_eq!(settings.typed(4), Some(Typed::Stash(search("c", "Alt + F"))));
         assert_eq!(settings.typed(5), None);

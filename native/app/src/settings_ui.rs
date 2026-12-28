@@ -45,7 +45,7 @@ impl Page {
 }
 
 /// Where the commands start in `Settings::hotkeys`.
-const FIRST_COMMAND: usize = 2 + TOOLS.len();
+const FIRST_COMMAND: usize = 3 + TOOLS.len();
 
 #[derive(Clone, Copy, PartialEq)]
 enum Slot {
@@ -53,6 +53,8 @@ enum Slot {
     Toggle,
     /// By position in `TOOLS`.
     Tool(usize),
+    /// The price in a window that does not close by itself.
+    Pinned,
     /// By position in the settings.
     Command(usize),
     /// By list and position in it.
@@ -66,6 +68,7 @@ impl Slot {
             Self::Price => 0,
             Self::Toggle => 1,
             Self::Tool(index) => index + 2,
+            Self::Pinned => FIRST_COMMAND - 1,
             Self::Command(index) => index + FIRST_COMMAND,
             Self::Search(list, index) => {
                 let before: usize = settings.searches[..list].iter().map(|list| list.entries.len()).sum();
@@ -302,6 +305,9 @@ impl Screen {
         match self.page {
             Page::Hotkeys => {
                 row(ui, t("가격 확인", "Price check"), |ui| self.hotkey(ui, Slot::Price, 190.0));
+                if self.draft.auto_close || self.draft.pinned_key.is_some() {
+                    row(ui, t("가격 확인 (자동 숨김 없이 열기)", "Price check (stays open)"), |ui| self.hotkey(ui, Slot::Pinned, 190.0));
+                }
                 row(ui, t("오버레이 열기/닫기", "Open or close the overlay"), |ui| self.hotkey(ui, Slot::Toggle, 190.0));
                 ui.add_space(8.0);
                 ui.label(muted(t("커서 아래 아이템으로", "With the item under the cursor")));
@@ -354,6 +360,13 @@ impl Screen {
                     ),
                 );
                 ui.add_space(14.0);
+                let text = t("마우스를 멀리 옮기면 가격 창 닫기", "Close the price window when the mouse moves away");
+                ui.checkbox(&mut self.draft.auto_close, text);
+                let text = t(
+                    "가격 확인 키의 Ctrl을 누르고 있으면 닫히지 않고, 창 안을 클릭하면 Esc를 누를 때까지 남습니다. 끄면 항상 Esc로 닫습니다.",
+                    "It stays while Ctrl of the price key is held, and after a click in it until Escape. When off, only Escape closes it.",
+                );
+                hint(ui, text);
                 ui.checkbox(&mut self.draft.show_seller, t("판매자 표시", "Show the seller"));
                 // The site reads English items only.
                 if self.draft.english {
@@ -711,6 +724,7 @@ impl Screen {
             (Slot::Price, Some(key)) => self.draft.price_key = key,
             (Slot::Toggle, Some(key)) => self.draft.toggle_key = key,
             (Slot::Tool(index), key) => self.draft.tool_keys[index] = key,
+            (Slot::Pinned, key) => self.draft.pinned_key = key,
             (Slot::Command(index), key) => self.draft.commands[index].key = key,
             (Slot::Search(list, index), key) => self.draft.searches[list].entries[index].key = key,
             (_, None) => {}

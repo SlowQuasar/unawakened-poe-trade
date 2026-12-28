@@ -27,6 +27,8 @@ pub enum Event {
     GameChanged(Game),
     PriceCheck {
         game: Game,
+        /// The key of the hotkey.
+        held: u16,
     },
     /// One of the lookups, for the item under the cursor.
     Tool {
@@ -47,7 +49,8 @@ const HK_PRICE: i32 = 0;
 const HK_SETTINGS: i32 = 1;
 const HK_TOOLS: i32 = 2;
 /// The commands, and after them the saved searches.
-const HK_TYPED: i32 = HK_TOOLS + TOOLS.len() as i32;
+const HK_TYPED: i32 = HK_PINNED + 1;
+const HK_PINNED: i32 = HK_TOOLS + TOOLS.len() as i32;
 /// Faster commands make the game disconnect with "too many actions".
 const COMMAND_PAUSE: Duration = Duration::from_millis(300);
 
@@ -59,6 +62,11 @@ const WM_TYPE: u32 = WM_APP + 7;
 const WM_BOARD: u32 = WM_APP + 8;
 /// Leaves the board for the settings.
 const WM_SETTINGS: u32 = WM_APP + 9;
+
+const TIMER_FOREGROUND: usize = 1;
+const TIMER_MOUSE: usize = 2;
+/// How far the mouse may move before the price window closes, in logical pixels.
+const CLOSE_DISTANCE: f32 = 40.0;
 
 const MENU_AUTO: usize = 1;
 const MENU_POE1: usize = 2;
@@ -89,6 +97,8 @@ struct State {
     last_command: Option<Instant>,
     /// Watches the mouse wheel while the game is in front.
     wheel: Option<HHOOK>,
+    /// The price window closes by itself. True once the mouse was inside.
+    follow: Option<bool>,
     /// Tints the game behind the board. A click on it goes back to the game.
     tint: Option<HWND>,
 }
@@ -241,6 +251,7 @@ unsafe fn run(events: Sender<Event>) {
             cursor_at_press: POINT::default(),
             last_command: None,
             wheel: None,
+            follow: None,
             tint: None,
         }));
 
@@ -283,7 +294,7 @@ unsafe fn run(events: Sender<Event>) {
             WINEVENT_OUTOFCONTEXT,
         );
         // The hook misses a title that is set after the window comes to the front.
-        SetTimer(Some(control), 1, 500, None);
+        SetTimer(Some(control), TIMER_FOREGROUND, 500, None);
         update_foreground();
 
         let mut msg = MSG::default();
@@ -486,6 +497,65 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Follow {
+    Wait,
+    /// The mouse is inside, so leaving closes the window.
+    Entered,
+    Close,
+    /// The window is in use and stays until Escape.
+    Keep,
+}
+
+/// The rules of the Electron version.
+fn follow(entered: bool, held: bool, inside: bool, far: bool, clicked: bool) -> Follow {
+    match () {
+        _ if inside && clicked => Follow::Keep,
+        _ if !entered && !held => if far { Follow::Close } else { Follow::Wait },
+        _ if inside => Follow::Entered,
+        _ if entered => Follow::Close,
+        _ => Follow::Wait,
+    }
+}
+
+unsafe fn follow_mouse() {
+    unsafe {
+        let stop = || {
+            let _ = KillTimer(hwnd(&CONTROL), TIMER_MOUSE);
+        };
+        let state = STATE.with_borrow(|s| s.as_ref().and_then(|state| Some((state.follow?, state.cursor_at_press))));
+        let (Some((entered, from)), Some(overlay)) = (state, hwnd(&OVERLAY)) else { return stop() };
+        if !overlay_visible() || showing_board() {
+            return stop();
+        }
+        let (mut at, mut area) = (POINT::default(), RECT::default());
+        if GetCursorPos(&mut at).is_err() || GetWindowRect(overlay, &mut area).is_err() {
+            return;
+        }
+        let key = settings::with(|settings| settings.price_key);
+        let down = |on: bool, key: VIRTUAL_KEY| on && GetAsyncKeyState(key.0 as i32) < 0;
+        let held = down(key.ctrl, VK_CONTROL) || down(key.alt, VK_MENU) || down(key.shift, VK_SHIFT);
+        let inside = (area.left..area.right).contains(&at.x) && (area.top..area.bottom).contains(&at.y);
+        let far = ((at.x - from.x) as f32).hypot((at.y - from.y) as f32) > CLOSE_DISTANCE * dpi_scale(overlay);
+        // Also counts a click that was over between two looks.
+        let clicked = GetAsyncKeyState(VK_LBUTTON.0 as i32) != 0;
+        let next = follow(entered, held, inside, far, clicked);
+        let set = |follow| STATE.with_borrow_mut(|s| s.as_mut().map(|state| state.follow = follow));
+        match next {
+            Follow::Wait => {}
+            Follow::Entered => _ = set(Some(true)),
+            Follow::Keep => {
+                set(None);
+                stop();
+            }
+            Follow::Close => {
+                stop();
+                close_overlay();
+            }
+        }
+    }
+}
+
 /// The game itself changes the tab when the cursor is over the stash.
 fn over_stash(game: RECT, at: POINT) -> bool {
     let height = game.bottom - game.top;
@@ -619,6 +689,7 @@ fn overlay_rect(game: RECT, cursor: POINT, scale: f32) -> (i32, i32, i32, i32) {
 unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_TIMER if wparam.0 == TIMER_MOUSE => follow_mouse(),
             WM_TIMER => update_foreground(),
             WM_HOTKEY => on_hotkey(wparam.0 as i32),
             WM_SHOW_OVERLAY => STATE.with_borrow(|s| {
@@ -626,6 +697,11 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 if let Some(state) = s && (state.active.is_some() || overlay_visible()) {
                     BOARD.store(false, Ordering::Release);
                     set_visible(state, true);
+                    if state.follow.is_some() {
+                        // Forgets clicks from before.
+                        GetAsyncKeyState(VK_LBUTTON.0 as i32);
+                        SetTimer(Some(window), TIMER_MOUSE, 30, None);
+                    }
                 }
             }),
             WM_HOTKEYS => {
@@ -676,6 +752,7 @@ unsafe fn show_board() {
             let Some(state) = s else { return };
             // Decides on which side a pasted item is shown.
             let _ = GetCursorPos(&mut state.cursor_at_press);
+            state.follow = None;
             BOARD.store(true, Ordering::Release);
             set_visible(state, true);
         });
@@ -718,11 +795,16 @@ fn run_typed(position: usize) {
 unsafe fn on_hotkey(id: i32) {
     unsafe {
         match id {
-            HK_PRICE => STATE.with_borrow_mut(|s| {
+            HK_PRICE | HK_PINNED => STATE.with_borrow_mut(|s| {
                 let Some(state) = s else { return };
                 let Some((game, _)) = state.active else { return };
                 let _ = GetCursorPos(&mut state.cursor_at_press);
-                let _ = state.events.send(Event::PriceCheck { game });
+                let (auto_close, held) = settings::with(|settings| {
+                    let key = if id == HK_PINNED { settings.pinned_key.unwrap_or_default() } else { settings.price_key };
+                    (settings.auto_close, key.key)
+                });
+                state.follow = (auto_close && id == HK_PRICE).then_some(false);
+                let _ = state.events.send(Event::PriceCheck { game, held });
             }),
             HK_CLOSE => close_overlay(),
             // Settings that are still open come first, like in the Electron version.
@@ -823,6 +905,22 @@ mod tests {
         let (x, y) = (-1500, 700);
         let packed = (y as isize) << 32 | x as u32 as isize;
         assert_eq!((packed as i32, (packed >> 32) as i32), (x, y));
+    }
+
+    #[test]
+    fn closes_like_the_electron_version() {
+        // Near the item it waits; farther away it closes, unless Ctrl is held on the way to the window.
+        assert_eq!(follow(false, false, false, false, false), Follow::Wait);
+        assert_eq!(follow(false, false, false, true, false), Follow::Close);
+        assert_eq!(follow(false, true, false, true, false), Follow::Wait);
+        assert_eq!(follow(false, true, true, true, false), Follow::Entered);
+        // Inside, Ctrl can be let go. Leaving closes it, also with Ctrl.
+        assert_eq!(follow(true, false, true, true, false), Follow::Entered);
+        assert_eq!(follow(true, false, false, true, false), Follow::Close);
+        assert_eq!(follow(true, true, false, true, false), Follow::Close);
+        // A click in the window keeps it, a click elsewhere does not.
+        assert_eq!(follow(true, false, true, true, true), Follow::Keep);
+        assert_eq!(follow(false, false, false, true, true), Follow::Close);
     }
 
     #[test]

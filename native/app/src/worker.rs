@@ -122,7 +122,7 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
             while let Some(job) = worker.next_job() {
                 match job {
                     Job::Platform(Event::GameChanged(game)) => worker.change_game(game),
-                    Job::Platform(Event::PriceCheck { game }) => worker.price_check(game),
+                    Job::Platform(Event::PriceCheck { game, held }) => worker.price_check(game, held),
                     Job::Platform(Event::Tool { game, tool }) => worker.look_up(game, tool),
                     Job::Platform(Event::Hidden) => worker.update(|view| {
                         view.forget_prices();
@@ -331,12 +331,13 @@ impl Worker {
         }
     }
 
-    fn price_check(&mut self, game: Game) {
+    /// `held` is the key of the hotkey.
+    fn price_check(&mut self, game: Game, held: u16) {
         self.reload();
         if self.data.as_ref().is_none_or(|(loaded, ..)| *loaded != game) {
             return;
         }
-        let Some(text) = crate::clipboard::copy_item(settings::with(|settings| settings.price_key.key)) else { return };
+        let Some(text) = crate::clipboard::copy_item(held) else { return };
         self.check_text(text);
     }
 
@@ -654,7 +655,7 @@ mod tests {
 
     #[test]
     fn only_the_newest_price_check_runs() {
-        let check = |game| Job::Platform(Event::PriceCheck { game });
+        let check = |game| Job::Platform(Event::PriceCheck { game, held: 0 });
         let mut jobs = VecDeque::from([
             check(Game::Poe1),
             Job::Search { exchange: true },
