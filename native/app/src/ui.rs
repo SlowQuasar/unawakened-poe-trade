@@ -9,16 +9,15 @@ use crate::filters::{Filters, PropertyRow, StatRow};
 use crate::font::bold;
 use crate::platform;
 use crate::settings::{self, Mark, mark_key, t};
-use crate::settings_ui::Screen;
 use crate::worker::{Job, Rates, Search, Shared, View};
 
 pub const PANEL: Color32 = Color32::from_rgb(23, 22, 20);
-const BAR: Color32 = Color32::from_rgb(33, 31, 27);
+pub const BAR: Color32 = Color32::from_rgb(33, 31, 27);
 const RESULTS: Color32 = Color32::from_rgb(29, 27, 24);
 const INPUT: Color32 = Color32::from_rgb(14, 13, 12);
 const LINE: Color32 = Color32::from_rgb(53, 49, 42);
 const BORDER: Color32 = Color32::from_rgb(74, 67, 56);
-const TEXT: Color32 = Color32::from_rgb(243, 238, 229);
+pub const TEXT: Color32 = Color32::from_rgb(243, 238, 229);
 pub const MUTED: Color32 = Color32::from_rgb(160, 151, 135);
 const FAINT: Color32 = Color32::from_rgb(106, 97, 82);
 pub const GOLD: Color32 = Color32::from_rgb(201, 164, 92);
@@ -38,7 +37,6 @@ pub struct Overlay {
     icons: Option<[TextureHandle; 3]>,
     revision: u64,
     fields: Fields,
-    settings: Screen,
 }
 
 /// State of the number inputs.
@@ -132,7 +130,7 @@ fn load_icons(ctx: &egui::Context) -> [TextureHandle; 3] {
 }
 
 /// Set once: nothing that blurs, fades or blinks, because every repaint is drawn by the CPU.
-fn install_style(ctx: &egui::Context) {
+pub fn install_style(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
         style.animation_time = 0.0;
         style.spacing.item_spacing = vec2(6.0, 4.0);
@@ -211,7 +209,7 @@ pub fn close_button(ui: &mut Ui) -> bool {
     response.clicked()
 }
 
-fn header(ui: &mut Ui, view: &mut View, picked: &mut Option<String>) {
+fn header(ui: &mut Ui, view: &View, picked: &mut Option<String>) {
     let frame = Frame::new().fill(BAR).inner_margin(Margin { left: SIDE, right: 8, top: 5, bottom: 5 });
     frame.show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -230,9 +228,8 @@ fn header(ui: &mut Ui, view: &mut View, picked: &mut Option<String>) {
                 if close_button(ui) {
                     platform::hide_overlay();
                 }
-                let text = if view.settings_open { t("돌아가기", "Back") } else { t("설정", "Settings") };
-                if ui.button(muted(text)).clicked() {
-                    view.settings_open = !view.settings_open;
+                if ui.button(muted(t("설정", "Settings"))).clicked() {
+                    crate::window::open_settings();
                 }
             });
         });
@@ -314,19 +311,14 @@ fn mark_style(mark: Mark) -> (Color32, &'static str) {
     }
 }
 
-/// Shows how the user rated a map modifier; a click changes it.
-fn mark_button(ui: &mut Ui, key: &str, mark: Option<Mark>) {
+/// Shows how the user rated a map modifier. Returns true when clicked.
+pub fn mark_button(ui: &mut Ui, mark: Option<Mark>) -> bool {
     let (color, text) = mark.map_or((FAINT, t("표시", "mark")), mark_style);
     let (rect, response) = ui.allocate_exact_size(vec2(MARK_WIDTH, 20.0), Sense::click());
     let edge = if response.hovered() { GOLD } else { color };
     ui.painter().rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(12.0), color);
-    if response.clicked() {
-        settings::change(|settings| match Mark::next(mark) {
-            Some(mark) => _ = settings.map_marks.insert(key.into(), mark),
-            None => _ = settings.map_marks.remove(key),
-        });
-    }
+    response.clicked()
 }
 
 /// The verdict on a map, before any price: what the user marked before.
@@ -454,7 +446,14 @@ fn filter_row(
             match badge {
                 Badge::Tier(Some(tier)) => _ = ui.label(muted(format!("T{tier}")).small()),
                 Badge::Tier(None) => {}
-                Badge::Mark(key) => mark_button(ui, &key, mark),
+                Badge::Mark(key) => {
+                    if mark_button(ui, mark) {
+                        settings::change(|settings| match Mark::next(mark) {
+                            Some(mark) => _ = settings.map_marks.insert(key, mark),
+                            None => _ = settings.map_marks.remove(&key),
+                        });
+                    }
+                }
             }
         });
         if let Some((min, max, value)) = numbers {
@@ -720,7 +719,7 @@ fn footer(ui: &mut Ui, search: &Search, rates: Option<&Rates>, icons: &[TextureH
 
 impl Overlay {
     pub fn new(view: Shared, jobs: Sender<Job>) -> Self {
-        Self { view, jobs, icons: None, revision: 0, fields: Fields::default(), settings: Screen::default() }
+        Self { view, jobs, icons: None, revision: 0, fields: Fields::default() }
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
@@ -738,13 +737,6 @@ impl Overlay {
         let mut guard = self.view.lock().unwrap();
         let view = &mut *guard;
 
-        let was_open = view.settings_open;
-        if platform::take_settings_request() {
-            view.settings_open = true;
-        }
-        if !view.settings_open {
-            self.settings = Screen::default();
-        }
         let new_item = std::mem::replace(&mut self.revision, view.revision) != view.revision;
         if new_item {
             fields.editing = None;
@@ -756,10 +748,6 @@ impl Overlay {
             ui.spacing_mut().item_spacing.y = 0.0;
             let height = ui.available_height();
             header(ui, view, &mut picked);
-            if view.settings_open {
-                self.settings.ui(ui);
-                return;
-            }
             if let Some(notice) = &view.notice {
                 section(ui, PANEL, |ui| ui.colored_label(ERROR, notice));
             }
@@ -824,10 +812,6 @@ impl Overlay {
             view.candidates.clear();
             view.search = Search::Running;
             let _ = self.jobs.send(Job::Identify(name));
-        }
-        // On leaving, so that trying several choices costs one request.
-        if was_open && !view.settings_open {
-            let _ = self.jobs.send(Job::Reload);
         }
         if let Some(league) = picked {
             if let Some(game) = view.game {
@@ -959,7 +943,6 @@ mod tests {
             View::default(),
             View { notice: Some("오류".into()), game: Some(Game::Poe1), ..Default::default() },
             loaded(Search::Idle),
-            View { settings_open: true, ..loaded(Search::Idle) },
             loaded(Search::Running),
             loaded(Search::Failed("요청 한도에 도달했습니다.".into())),
             View { candidates: vec![("가".into(), "A".into())], filters: None, ..loaded(Search::Idle) },
@@ -1080,9 +1063,8 @@ mod tests {
             ("map", Game::Poe1, "testdata/poe1/ko", "3.30-rare-map-atlas-drops.txt"),
             ("currency", Game::Poe2, "testdata/poe2/ko", "poe2/currency-gnawed-rib.txt"),
         ] {
-            crate::snapshot::save(name, &mut load(game, data, file), [575, 850], 1.25);
+            let mut overlay = load(game, data, file);
+            crate::snapshot::save(name, &mut |ui| overlay.ui(ui), [575, 850], 1.25);
         }
-        let view = View { settings_open: true, ..loaded(Search::Idle) };
-        crate::snapshot::save("settings", &mut Overlay::new(Shared::new(view.into()), mpsc::channel().0), [575, 850], 1.25);
     }
 }

@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use egui::{Color32, Rect, pos2, vec2};
 
 use crate::raster::{Canvas, Raster};
-use crate::{font, ui};
+use crate::font;
 
-pub fn save(name: &str, overlay: &mut ui::Overlay, size: [usize; 2], scale: f32) {
+pub fn save(name: &str, draw: &mut dyn FnMut(&mut egui::Ui), size: [usize; 2], scale: f32) {
     let Some(dir) = std::env::var_os("SNAPSHOT_DIR") else { return };
     let egui = egui::Context::default();
     font::install(&egui);
@@ -24,7 +24,7 @@ pub fn save(name: &str, overlay: &mut ui::Overlay, size: [usize; 2], scale: f32)
             ..Default::default()
         };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
-        let mut output = egui.run_ui(input, |ui| overlay.ui(ui));
+        let mut output = egui.run_ui(input, |ui| draw(ui));
         let shapes = egui.tessellate(output.shapes, output.pixels_per_point);
         raster.update_textures(&mut output.textures_delta);
         let started = Instant::now();
@@ -49,7 +49,7 @@ pub fn save(name: &str, overlay: &mut ui::Overlay, size: [usize; 2], scale: f32)
         };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
         let started = Instant::now();
-        let mut output = egui.run_ui(input, |ui| overlay.ui(ui));
+        let mut output = egui.run_ui(input, |ui| draw(ui));
         layout += started.elapsed();
         let started = Instant::now();
         let shapes = egui.tessellate(output.shapes, output.pixels_per_point);

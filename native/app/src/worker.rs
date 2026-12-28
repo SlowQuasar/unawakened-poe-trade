@@ -42,7 +42,6 @@ pub struct View {
     pub revision: u64,
     pub search: Search,
     pub notice: Option<String>,
-    pub settings_open: bool,
     /// Uniques an unidentified one could be, by shown and English name.
     pub candidates: Vec<(String, String)>,
     pub rates: Option<Rates>,
@@ -112,7 +111,6 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
                         view.filters = None;
                         view.candidates.clear();
                         view.search = Search::Idle;
-                        view.settings_open = false;
                         view.revision += 1;
                     }),
                     Job::Search { exchange } => worker.search(exchange),
@@ -264,7 +262,6 @@ impl Worker {
             *view = View {
                 game: Some(game),
                 revision: view.revision + 1,
-                settings_open: view.settings_open,
                 ..Default::default()
             };
         });
@@ -305,7 +302,6 @@ impl Worker {
             self.update(|view| {
                 (view.item, view.filters, view.search) = (None, None, Search::Idle);
                 view.candidates.clear();
-                view.settings_open = false;
                 view.revision += 1;
                 view.notice = Some(
                     t(
@@ -334,7 +330,6 @@ impl Worker {
         let search = parsed.as_ref().is_ok_and(|(_, filters)| filters.as_ref().is_some_and(Filters::auto_search));
         self.update(|view| {
             view.revision += 1;
-            view.settings_open = false;
             view.search = if search { Search::Running } else { Search::Idle };
             view.candidates = candidates;
             match parsed {

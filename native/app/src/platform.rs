@@ -43,8 +43,7 @@ const HK_COMMANDS: i32 = 2;
 /// Faster commands make the game disconnect with "too many actions".
 const COMMAND_PAUSE: Duration = Duration::from_millis(300);
 
-const WM_RESIZE_OVERLAY: u32 = WM_APP + 5;
-const WM_HOTKEYS: u32 = WM_APP + 6;
+const WM_HOTKEYS: u32 = WM_APP + 5;
 
 const MENU_AUTO: usize = 1;
 const MENU_POE1: usize = 2;
@@ -55,7 +54,6 @@ const MENU_QUIT: usize = 5;
 static OVERLAY: AtomicIsize = AtomicIsize::new(0);
 static CONTROL: AtomicIsize = AtomicIsize::new(0);
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
-static SETTINGS_WANTED: AtomicBool = AtomicBool::new(false);
 /// One bit per hotkey that another program already owns.
 static TAKEN: AtomicU64 = AtomicU64::new(0);
 
@@ -94,11 +92,6 @@ pub fn overlay_visible() -> bool {
     OVERLAY_VISIBLE.load(Ordering::Acquire)
 }
 
-/// Whether the tray asked for the settings since the last call.
-pub fn take_settings_request() -> bool {
-    SETTINGS_WANTED.swap(false, Ordering::AcqRel)
-}
-
 /// Whether another program owned this position of `Settings::hotkeys` when the game was last in front.
 pub fn hotkey_taken(position: usize) -> bool {
     TAKEN.load(Ordering::Acquire) & 1 << position != 0
@@ -130,9 +123,9 @@ pub fn focus_overlay() {
     post(WM_FOCUS_OVERLAY);
 }
 
-/// Applies a new window size from the settings.
-pub fn resize_overlay() {
-    post(WM_RESIZE_OVERLAY);
+/// Ends the whole program the way the tray does.
+pub fn quit() {
+    post(WM_CLOSE);
 }
 
 pub fn spawn(events: Sender<Event>) {
@@ -311,8 +304,7 @@ unsafe fn set_visible(state: &State, visible: bool) {
     unsafe {
         let (Some(overlay), Some(control)) = (hwnd(&OVERLAY), hwnd(&CONTROL)) else { return };
         if visible {
-            // Without a game only the settings can be opened, from the tray.
-            let Some(area) = state.game_window.and_then(client_area).or_else(work_area) else { return };
+            let Some(area) = state.game_window.and_then(client_area) else { return };
             let scale = dpi_scale(overlay) * settings::current().zoom as f32 / 100.0;
             let (x, y, width, height) = overlay_rect(area, state.cursor_at_press, scale);
             let _ = SetWindowPos(
@@ -382,15 +374,6 @@ fn client_area(window: HWND) -> Option<RECT> {
     }
 }
 
-fn work_area() -> Option<RECT> {
-    unsafe {
-        let mut rect = RECT::default();
-        let out = Some(&raw mut rect as *mut _);
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, out, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).ok()?;
-        Some(rect)
-    }
-}
-
 /// Beside the stash when the cursor was on the left half, beside the inventory otherwise.
 fn overlay_rect(game: RECT, cursor: POINT, scale: f32) -> (i32, i32, i32, i32) {
     let game_width = game.right - game.left;
@@ -413,11 +396,6 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             WM_HOTKEY => on_hotkey(wparam.0 as i32),
             WM_SHOW_OVERLAY => STATE.with_borrow(|s| {
                 if let Some(state) = s && state.active.is_some() {
-                    set_visible(state, true);
-                }
-            }),
-            WM_RESIZE_OVERLAY if overlay_visible() => STATE.with_borrow(|s| {
-                if let Some(state) = s {
                     set_visible(state, true);
                 }
             }),
@@ -547,8 +525,7 @@ unsafe fn tray_menu(window: HWND) {
             MENU_POE1 => Some(Game::Poe1),
             MENU_POE2 => Some(Game::Poe2),
             MENU_SETTINGS => {
-                SETTINGS_WANTED.store(true, Ordering::Release);
-                open_overlay();
+                crate::window::open_settings();
                 return;
             }
             MENU_QUIT => {

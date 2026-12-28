@@ -1,34 +1,49 @@
-//! The overlay window: connects winit, egui and the CPU renderer.
+//! The price window and the settings window: connects winit, egui and the CPU renderer.
 
-use std::sync::mpsc;
+use std::sync::OnceLock;
+use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, ViewportId};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::*;
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::{Window, WindowId, WindowLevel};
+use winit::window::{Theme, Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::raster::{Canvas, Raster};
-use crate::{font, platform, ui, worker};
+use crate::settings::t;
+use crate::settings_ui::{self, Outcome};
+use crate::{font, platform, settings, ui, worker};
 
 /// A mouse can report 1000 moves per second; drawing each would only cost the game CPU time.
 const FRAME: Duration = Duration::from_millis(16);
 
-/// egui asks to be drawn again at this time.
-struct Repaint(Instant);
+enum Message {
+    /// egui asks for this window to be drawn again at this time.
+    Repaint(WindowId, Instant),
+    OpenSettings,
+}
 
-struct Overlay {
+static MESSAGES: OnceLock<EventLoopProxy<Message>> = OnceLock::new();
+
+/// Opens the settings window, or brings it to the front. Works from every thread.
+pub fn open_settings() {
+    if let Some(messages) = MESSAGES.get() {
+        let _ = messages.send_event(Message::OpenSettings);
+    }
+}
+
+/// A window and everything needed to draw into it.
+struct Surface {
     window: Window,
     hwnd: HWND,
     egui: egui::Context,
     input: egui_winit::State,
-    ui: ui::Overlay,
     raster: Raster,
     pixels: Vec<u32>,
     /// What `pixels` shows.
@@ -36,117 +51,213 @@ struct Overlay {
     drawn_at: Option<Instant>,
 }
 
+struct Prices {
+    surface: Surface,
+    ui: ui::Overlay,
+    jobs: Sender<worker::Job>,
+}
+
+struct Settings {
+    surface: Surface,
+    ui: settings_ui::Screen,
+}
+
 struct App {
-    proxy: EventLoopProxy<Repaint>,
-    overlay: Option<Overlay>,
+    prices: Option<Prices>,
+    /// Exists only while it is open, so it costs nothing the rest of the time.
+    settings: Option<Settings>,
 }
 
 pub fn run() {
     let event_loop = EventLoop::with_user_event().build().expect("cannot start the event loop");
-    let mut app = App { proxy: event_loop.create_proxy(), overlay: None };
+    let _ = MESSAGES.set(event_loop.create_proxy());
+    let mut app = App { prices: None, settings: None };
     event_loop.run_app(&mut app).expect("the event loop failed");
 }
 
-impl App {
-    fn create(&self, event_loop: &ActiveEventLoop) -> Overlay {
-        let attributes = Window::default_attributes()
-            .with_title("Unawakened PoE Trade (native)")
-            .with_decorations(false)
-            .with_window_level(WindowLevel::AlwaysOnTop)
-            .with_skip_taskbar(true)
-            .with_active(false)
-            .with_visible(false)
-            .with_inner_size(PhysicalSize::new(platform::OVERLAY_WIDTH as u32, 800));
-        let window = event_loop.create_window(attributes).expect("cannot create the overlay window");
-        let RawWindowHandle::Win32(handle) = window.window_handle().expect("no window handle").as_raw() else {
-            unreachable!("Windows only")
-        };
-        platform::set_overlay_window(handle.hwnd.get());
+fn create_prices(event_loop: &ActiveEventLoop) -> Prices {
+    let attributes = Window::default_attributes()
+        .with_title("Unawakened PoE Trade (native)")
+        .with_decorations(false)
+        .with_window_level(WindowLevel::AlwaysOnTop)
+        .with_skip_taskbar(true)
+        .with_active(false)
+        .with_visible(false)
+        .with_inner_size(PhysicalSize::new(platform::OVERLAY_WIDTH as u32, 800));
+    let surface = Surface::new(event_loop, attributes).expect("cannot create the overlay window");
+    platform::set_overlay_window(surface.hwnd.0 as isize);
 
-        let egui = egui::Context::default();
-        font::install(&egui);
-        egui.set_visuals(egui::Visuals::dark());
-        let proxy = self.proxy.clone();
-        egui.set_request_repaint_callback(move |request| {
-            let _ = proxy.send_event(Repaint(Instant::now() + request.delay));
-        });
-        let input = egui_winit::State::new(
-            egui.clone(),
-            ViewportId::ROOT,
-            &window,
-            Some(window.scale_factor() as f32),
-            None,
-            Some(2048),
-        );
-
-        let view = worker::Shared::default();
-        let (jobs, queue) = mpsc::channel();
-        worker::spawn(queue, view.clone(), egui.clone());
-        let (events, received) = mpsc::channel();
-        let forward = jobs.clone();
-        std::thread::spawn(move || {
-            for event in received {
-                let _ = forward.send(worker::Job::Platform(event));
-            }
-        });
-        platform::spawn(events);
-
-        Overlay {
-            window,
-            hwnd: HWND(handle.hwnd.get() as *mut _),
-            egui,
-            input,
-            ui: ui::Overlay::new(view, jobs),
-            raster: Raster::default(),
-            pixels: Vec::new(),
-            drawn: 0,
-            drawn_at: None,
+    let view = worker::Shared::default();
+    let (jobs, queue) = mpsc::channel();
+    worker::spawn(queue, view.clone(), surface.egui.clone());
+    let (events, received) = mpsc::channel();
+    let forward = jobs.clone();
+    std::thread::spawn(move || {
+        for event in received {
+            let _ = forward.send(worker::Job::Platform(event));
         }
+    });
+    platform::spawn(events);
+    Prices { surface, ui: ui::Overlay::new(view, jobs.clone()), jobs }
+}
+
+/// In the middle of the screen the price window is on, which is the one with the game.
+fn create_settings(event_loop: &ActiveEventLoop, prices: &Window) -> Result<Settings, winit::error::OsError> {
+    let monitor = prices.current_monitor().or_else(|| event_loop.primary_monitor());
+    let zoom = settings::current().zoom as f32 / 100.0;
+    let scale = monitor.as_ref().map_or(1.0, |monitor| monitor.scale_factor() as f32) * zoom;
+    let mut size = settings_ui::SIZE.map(|side| (side * scale) as u32);
+    let mut attributes = Window::default_attributes()
+        .with_title(t("설정 - Unawakened PoE Trade", "Settings - Unawakened PoE Trade"))
+        .with_theme(Some(Theme::Dark));
+    if let Some(monitor) = monitor {
+        let (screen, corner) = (monitor.size(), monitor.position());
+        // Leaves room for the title and the taskbar.
+        size = [size[0].min(screen.width * 9 / 10), size[1].min(screen.height * 8 / 10)];
+        let at = |start: i32, screen: u32, size: u32| start + (screen.saturating_sub(size) / 2) as i32;
+        attributes = attributes.with_position(PhysicalPosition::new(
+            at(corner.x, screen.width, size[0]),
+            at(corner.y, screen.height, size[1]),
+        ));
+    }
+    let surface = Surface::new(event_loop, attributes.with_inner_size(PhysicalSize::new(size[0], size[1])))?;
+    ui::install_style(&surface.egui);
+    // Kept while the window is open, so the size buttons stay under the pointer.
+    surface.egui.set_zoom_factor(zoom);
+    surface.window.focus_window();
+    Ok(Settings { surface, ui: settings_ui::Screen::new() })
+}
+
+impl App {
+    fn surfaces(&self) -> impl Iterator<Item = &Surface> {
+        self.prices.iter().map(|prices| &prices.surface).chain(self.settings.iter().map(|settings| &settings.surface))
+    }
+
+    fn close_settings(&mut self, outcome: Outcome) {
+        let Some(Settings { surface, ui }) = self.settings.take() else { return };
+        if outcome == Outcome::Save {
+            ui.save();
+            if let Some(prices) = &self.prices {
+                let _ = prices.jobs.send(worker::Job::Reload);
+            }
+        }
+        drop(surface);
     }
 }
 
-impl ApplicationHandler<Repaint> for App {
+impl ApplicationHandler<Message> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.overlay.is_none() {
-            self.overlay = Some(self.create(event_loop));
+        if self.prices.is_none() {
+            self.prices = Some(create_prices(event_loop));
+            if std::env::args().any(|argument| argument == "--settings") {
+                open_settings();
+            }
         }
     }
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         if let StartCause::ResumeTimeReached { .. } = cause {
             event_loop.set_control_flow(ControlFlow::Wait);
-            if let Some(overlay) = &self.overlay {
-                overlay.window.request_redraw();
+            for surface in self.surfaces() {
+                surface.window.request_redraw();
             }
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, Repaint(at): Repaint) {
-        let Some(overlay) = &mut self.overlay else { return };
-        if !platform::overlay_visible() {
-            // Showing the window redraws it, so nothing needs to be kept while it is hidden.
-            overlay.pixels = Vec::new();
-        } else {
-            overlay.redraw_at(event_loop, at);
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, message: Message) {
+        let (id, at) = match message {
+            Message::Repaint(id, at) => (id, at),
+            Message::OpenSettings => {
+                match (&self.settings, &self.prices) {
+                    (Some(open), _) => {
+                        open.surface.window.set_minimized(false);
+                        open.surface.window.focus_window();
+                    }
+                    (None, Some(prices)) => match create_settings(event_loop, &prices.surface.window) {
+                        Ok(settings) => self.settings = Some(settings),
+                        Err(error) => eprintln!("cannot open the settings: {error}"),
+                    },
+                    (None, None) => {}
+                }
+                return;
+            }
+        };
+        if let Some(prices) = self.prices.as_mut().filter(|prices| prices.surface.window.id() == id) {
+            if !platform::overlay_visible() {
+                // Showing the window redraws it, so nothing needs to be kept while it is hidden.
+                prices.surface.pixels = Vec::new();
+                return;
+            }
+        }
+        if let Some(surface) = self.surfaces().find(|surface| surface.window.id() == id) {
+            surface.redraw_at(event_loop, at);
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let Some(overlay) = &mut self.overlay else { return };
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(settings) = self.settings.as_mut().filter(|settings| settings.surface.window.id() == id) {
+            let outcome = match event {
+                WindowEvent::CloseRequested => Some(Outcome::Cancel),
+                WindowEvent::RedrawRequested => {
+                    let mut outcome = None;
+                    settings.surface.draw(|ui| outcome = settings.ui.ui(ui).or(outcome));
+                    outcome
+                }
+                event => {
+                    settings.surface.handle(event_loop, &event);
+                    None
+                }
+            };
+            if let Some(outcome) = outcome {
+                self.close_settings(outcome);
+            }
+            return;
+        }
+        let Some(prices) = self.prices.as_mut().filter(|prices| prices.surface.window.id() == id) else { return };
         match event {
-            WindowEvent::RedrawRequested => overlay.draw(),
+            WindowEvent::RedrawRequested => prices.surface.draw(|ui| prices.ui.ui(ui)),
             // Closing is done from the tray; Alt+F4 only hides the overlay.
             WindowEvent::CloseRequested => platform::hide_overlay(),
-            event => {
-                if overlay.input.on_window_event(&overlay.window, &event).repaint {
-                    overlay.redraw_at(event_loop, Instant::now());
-                }
-            }
+            event => prices.surface.handle(event_loop, &event),
         }
     }
 }
 
-impl Overlay {
+impl Surface {
+    fn new(event_loop: &ActiveEventLoop, attributes: WindowAttributes) -> Result<Self, winit::error::OsError> {
+        let window = event_loop.create_window(attributes)?;
+        let RawWindowHandle::Win32(handle) = window.window_handle().expect("no window handle").as_raw() else {
+            unreachable!("Windows only")
+        };
+        let egui = egui::Context::default();
+        font::install(&egui);
+        egui.set_visuals(egui::Visuals::dark());
+        let id = window.id();
+        egui.set_request_repaint_callback(move |request| {
+            if let Some(messages) = MESSAGES.get() {
+                let _ = messages.send_event(Message::Repaint(id, Instant::now() + request.delay));
+            }
+        });
+        let scale = Some(window.scale_factor() as f32);
+        let input = egui_winit::State::new(egui.clone(), ViewportId::ROOT, &window, scale, None, Some(2048));
+        Ok(Self {
+            window,
+            hwnd: HWND(handle.hwnd.get() as *mut _),
+            egui,
+            input,
+            raster: Raster::default(),
+            pixels: Vec::new(),
+            drawn: 0,
+            drawn_at: None,
+        })
+    }
+
+    fn handle(&mut self, event_loop: &ActiveEventLoop, event: &WindowEvent) {
+        if self.input.on_window_event(&self.window, event).repaint {
+            self.redraw_at(event_loop, Instant::now());
+        }
+    }
+
     /// Draws at the given time, or later if the last frame was only just drawn.
     fn redraw_at(&self, event_loop: &ActiveEventLoop, at: Instant) {
         let at = self.drawn_at.map_or(at, |last| at.max(last + FRAME));
@@ -161,14 +272,14 @@ impl Overlay {
         event_loop.set_control_flow(ControlFlow::WaitUntil(next));
     }
 
-    fn draw(&mut self) {
+    fn draw(&mut self, run: impl FnMut(&mut egui::Ui)) {
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 {
             return;
         }
         self.drawn_at = Some(Instant::now());
         let input = self.input.take_egui_input(&self.window);
-        let mut output = self.egui.run_ui(input, |ui| self.ui.ui(ui));
+        let mut output = self.egui.run_ui(input, run);
         self.input.handle_platform_output(&self.window, output.platform_output);
 
         let (width, height) = (size.width as usize, size.height as usize);
