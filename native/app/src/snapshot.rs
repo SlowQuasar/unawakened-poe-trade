@@ -1,5 +1,5 @@
 //! Draws the overlay into PNG files, to look at it without a game or a screen.
-//! Run: SNAPSHOT_DIR=out UNAWAKENED_DATA=testdata cargo test -p unawakened-native snapshot
+//! Run: SNAPSHOT_DIR=out cargo test -p unawakened-native snapshot
 
 use std::time::{Duration, Instant};
 

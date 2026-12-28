@@ -8,8 +8,6 @@ publish = false
 [features]
 # The Kakao client runs elevated, so the shipped build must be elevated too (UIPI).
 admin = []
-# Carries the item data inside the program, so it is a single file.
-embed = []
 
 [dependencies]
 core-types = { path = "../crates/core" }

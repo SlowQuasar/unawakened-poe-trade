@@ -781,10 +781,10 @@ pub mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let client = trade::Client::new(trade::GLOBAL, core_types::Lang::Ko).unwrap();
         for (game, data, file) in [
-            (Game::Poe1, "testdata/poe1/ko", "3.30-unique-axe-jack.txt"),
-            (Game::Poe1, "testdata/poe1/ko", "rare-amulet-anointed-crafted.txt"),
-            (Game::Poe2, "testdata/poe2/ko", "poe2/rare-gloves-armour.txt"),
-            (Game::Poe2, "testdata/poe2/ko", "poe2/rare-belt-rawhide.txt"),
+            (Game::Poe1, "../renderer/public/data/ko", "3.30-unique-axe-jack.txt"),
+            (Game::Poe1, "../renderer/public/data/ko", "rare-amulet-anointed-crafted.txt"),
+            (Game::Poe2, "data/poe2/ko", "poe2/rare-gloves-armour.txt"),
+            (Game::Poe2, "data/poe2/ko", "poe2/rare-belt-rawhide.txt"),
         ] {
             let names = item::GameData::load(&root.join(data)).unwrap();
             let stats = item::StatData::load(&root.join(data)).unwrap();
@@ -882,12 +882,12 @@ pub mod tests {
     }
 
     #[test]
-    #[ignore = "needs testdata; prints the starting conditions of every sample"]
+    #[ignore = "prints the starting conditions of every sample"]
     fn samples() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         for (game, data, samples) in [
-            (Game::Poe1, "testdata/poe1/ko", "../docs/analysis/samples/ko"),
-            (Game::Poe2, "testdata/poe2/ko", "../docs/analysis/samples/ko/poe2"),
+            (Game::Poe1, "../renderer/public/data/ko", "../docs/analysis/samples/ko"),
+            (Game::Poe2, "data/poe2/ko", "../docs/analysis/samples/ko/poe2"),
         ] {
             let names = item::GameData::load(&root.join(data)).unwrap();
             let stats = item::StatData::load(&root.join(data)).unwrap();

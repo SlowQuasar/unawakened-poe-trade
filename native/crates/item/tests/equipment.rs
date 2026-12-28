@@ -68,14 +68,12 @@ fn reads_the_printed_numbers() {
     };
     assert_eq!(e, expected);
 
-    if let Some(dir) = std::env::var_os("POE2_DATA_DIR_KO") {
-        let data = item::GameData::load(dir.as_ref()).unwrap();
-        let load = |file| {
-            let path = std::path::Path::new("../../../docs/analysis/samples/ko/poe2").join(file);
-            item::parse(&std::fs::read_to_string(path).unwrap(), Poe2, &data).unwrap()
-        };
-        assert_eq!(load("rare-gloves-armour.txt").defences(), [Some(148.), None, None, None]);
-        let sword = load("unique-sword-cannot-use.txt").equipment;
-        assert_eq!((sword.physical, sword.attacks, sword.crit), (Some((21., 39.)), Some(1.67), Some(5.)));
-    }
+    let data = item::GameData::load("../../data/poe2/ko".as_ref()).unwrap();
+    let load = |file| {
+        let path = std::path::Path::new("../../../docs/analysis/samples/ko/poe2").join(file);
+        item::parse(&std::fs::read_to_string(path).unwrap(), Poe2, &data).unwrap()
+    };
+    assert_eq!(load("rare-gloves-armour.txt").defences(), [Some(148.), None, None, None]);
+    let sword = load("unique-sword-cannot-use.txt").equipment;
+    assert_eq!((sword.physical, sword.attacks, sword.crit), (Some((21., 39.)), Some(1.67), Some(5.)));
 }

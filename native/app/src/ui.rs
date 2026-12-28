@@ -1207,12 +1207,12 @@ mod tests {
             Overlay::new(Shared::new(view.into()), mpsc::channel().0)
         };
         for (name, game, data, file) in [
-            ("rare", Game::Poe2, "testdata/poe2/ko", "poe2/rare-belt-rawhide.txt"),
-            ("unique", Game::Poe1, "testdata/poe1/ko", "3.30-unique-corrupted-implicit-kaoms-primacy.txt"),
-            ("gloves", Game::Poe2, "testdata/poe2/ko", "poe2/rare-gloves-armour.txt"),
-            ("axe", Game::Poe1, "testdata/poe1/ko", "3.30-unique-axe-jack.txt"),
-            ("map", Game::Poe1, "testdata/poe1/ko", "3.30-rare-map-atlas-drops.txt"),
-            ("currency", Game::Poe2, "testdata/poe2/ko", "poe2/currency-gnawed-rib.txt"),
+            ("rare", Game::Poe2, "data/poe2/ko", "poe2/rare-belt-rawhide.txt"),
+            ("unique", Game::Poe1, "../renderer/public/data/ko", "3.30-unique-corrupted-implicit-kaoms-primacy.txt"),
+            ("gloves", Game::Poe2, "data/poe2/ko", "poe2/rare-gloves-armour.txt"),
+            ("axe", Game::Poe1, "../renderer/public/data/ko", "3.30-unique-axe-jack.txt"),
+            ("map", Game::Poe1, "../renderer/public/data/ko", "3.30-rare-map-atlas-drops.txt"),
+            ("currency", Game::Poe2, "data/poe2/ko", "poe2/currency-gnawed-rib.txt"),
         ] {
             let mut overlay = load(game, data, file);
             crate::snapshot::save(name, &mut |ui| overlay.ui(ui), [575, 850], 1.25);

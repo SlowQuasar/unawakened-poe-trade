@@ -9,7 +9,7 @@ import { Ggpk } from '../ggpk.mjs';
 export const root = fileURLToPath(new URL('../../../../', import.meta.url));
 export const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 export const read = path => readFile(root + path);
-export async function openTables(path = 'C:\\Daum Games\\Path of Exile\\Content.ggpk') {
+export async function openTables(path = 'C:\\Daum Games\\Path of Exile\\Content.ggpk', { poe2 = false } = {}) {
   const schemaBytes = await read('tools/data-generator/schema/schema.min.json');
   const schema = JSON.parse(schemaBytes);
   if (schema.version !== 7 || schema.version !== SCHEMA_VERSION) throw new Error('Expected schema format 7');
@@ -24,9 +24,9 @@ export async function openTables(path = 'C:\\Daum Games\\Path of Exile\\Content.
     async function table(name, lang = 'en') {
       const key = `${name}.${lang}`;
       if (cache.has(key)) return cache.get(key);
-      const definition = schema.tables.find(t => t.name === name && (t.validFor & ValidFor.PoE1));
-      if (!definition) throw new Error(`Missing PoE1 schema: ${name}`);
-      const bytes = await loader.getFileContents(`data/${lang === 'ko' ? 'korean/' : ''}${name.toLowerCase()}.datc64`);
+      const definition = schema.tables.find(t => t.name === name && (t.validFor & (poe2 ? ValidFor.PoE2 : ValidFor.PoE1)));
+      if (!definition) throw new Error(`Missing schema: ${name}`);
+      const bytes = await loader.getFileContents(`data/${poe2 ? 'balance/' : ''}${lang === 'ko' ? 'korean/' : ''}${name.toLowerCase()}.datc64`);
       const dat = readDatFile('.datc64', bytes);
       let offset = 0;
       const headers = definition.columns.map(column => {
@@ -43,13 +43,19 @@ export async function openTables(path = 'C:\\Daum Games\\Path of Exile\\Content.
         offset += getHeaderLength(header, dat);
         return header;
       });
-      if (offset !== dat.rowLength) throw new Error(`${name}: schema ${offset} != row length ${dat.rowLength}`);
+      // PoE2 tables grow at the end before the schema knows the new columns.
+      if (poe2 ? offset > dat.rowLength : offset !== dat.rowLength) throw new Error(`${name}: schema ${offset} != row length ${dat.rowLength}`);
       const columns = headers.filter(h => h.name).map(h => [h.name, readColumn(h, dat)]);
       const rows = Array.from({ length: dat.rowCount }, (_, i) => Object.fromEntries(columns.map(([name, col]) => [name, col[i]])));
       evidence[key] = { rows: dat.rowCount, rowLength: dat.rowLength, sha256: sha(bytes) };
       cache.set(key, rows);
       return rows;
     }
-    return { table, ggpk, evidence, schemaSha256: sha(schemaBytes) };
+    async function text(path) {
+      const bytes = await loader.getFileContents(path);
+      evidence[path] = { sha256: sha(bytes) };
+      return new TextDecoder(bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le' : 'utf-8').decode(bytes);
+    }
+    return { table, text, ggpk, evidence, schemaSha256: sha(schemaBytes) };
   } catch (error) { await ggpk.close(); throw error; }
 }

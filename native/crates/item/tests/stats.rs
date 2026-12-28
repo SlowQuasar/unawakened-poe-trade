@@ -3,16 +3,13 @@ use item::{GameData, ModifierKind, Rarity::*, StatData, match_stats, parse};
 use std::{fs, path::Path};
 
 const KO: &str = "../../../docs/analysis/samples/ko";
+const POE2: &str = "../../data/poe2/ko";
 const DATA: &str = "../../../renderer/public/data/ko";
 
 #[test]
 fn korean_poe2() {
-    let Some(dir) = std::env::var_os("POE2_DATA_DIR_KO") else {
-        println!("Set POE2_DATA_DIR_KO to run the Korean PoE2 clipboard tests");
-        return;
-    };
-    let data = GameData::load(Path::new(&dir)).unwrap();
-    let stats = StatData::load(Path::new(&dir)).unwrap();
+    let data = GameData::load(Path::new(POE2)).unwrap();
+    let stats = StatData::load(Path::new(POE2)).unwrap();
     assert!(stats.heap_bytes() < 300_000);
     use ModifierKind::{Explicit as E, Implicit as I};
     // IDs checked against Kakao's Korean trade list, including (특정) local stats.
@@ -210,12 +207,30 @@ fn categories_come_from_the_data() {
         ("rare-amulet-anointed-crafted.txt", "accessory.amulet"),
         ("unique-body-cloak-of-flame.txt", "armour.chest"),
     ]);
-    if let Some(dir) = std::env::var_os("POE2_DATA_DIR_KO") {
-        check(dir.as_ref(), core_types::Game::Poe2, &[
-            ("poe2/rare-belt-rawhide.txt", "accessory.belt"),
-            ("poe2/rare-gloves-armour.txt", "armour.gloves"),
-            ("poe2/unique-sword-cannot-use.txt", "weapon.onesword"),
-            ("poe2/gem-war-banner.txt", "gem.activegem"),
-        ]);
-    }
+    check(POE2.as_ref(), core_types::Game::Poe2, &[
+        ("poe2/rare-belt-rawhide.txt", "accessory.belt"),
+        ("poe2/rare-gloves-armour.txt", "armour.gloves"),
+        ("poe2/unique-sword-cannot-use.txt", "weapon.onesword"),
+        ("poe2/gem-war-banner.txt", "gem.activegem"),
+    ]);
+}
+
+/// Modifiers with choices are searched by the id of the choice, not by a number.
+#[test]
+fn poe2_choices() {
+    let data = GameData::load(Path::new(POE2)).unwrap();
+    let stats = StatData::load(Path::new(POE2)).unwrap();
+    let ids = |kind: &str, base: &str, text: &str| {
+        let raw = format!("아이템 종류: {kind}\n아이템 희귀도: 희귀\n테스트\n{base}\n--------\n아이템 레벨: 80\n--------\n{text}");
+        let lines = match_stats(&parse(&raw, Poe2, &data).unwrap(), &stats);
+        assert_eq!(lines.len(), 1, "{text}: {lines:?}");
+        (lines[0].trade_ids.clone(), lines[0].roll.map(|roll| roll.value))
+    };
+    assert_eq!(ids("목걸이", "황금 목걸이", "할당 자연 그 자체 (enchant)"), (vec!["enchant.stat_2954116742|58016".into()], None));
+    // Two passive skills have this name.
+    assert_eq!(ids("목걸이", "황금 목걸이", "할당 파괴 (enchant)").0.len(), 2);
+    assert_eq!(ids("주얼", "에메랄드", "{ 접미어 속성 부여 }\n모든 점멸 스킬 레벨 +2"), (vec!["explicit.stat_448592698|3".into()], Some(2.)));
+    // Two modifiers share this text; the belt has its own.
+    assert_eq!(ids("허리띠", "생가죽 허리띠", "{ 접미어 속성 부여 }\n호신부 슬롯 +1개").0, ["explicit.stat_2582079000"]);
+    assert_eq!(ids("반지", "황금 반지", "{ 접미어 속성 부여 }\n호신부 슬롯 +1개").0, ["explicit.stat_554899692"]);
 }

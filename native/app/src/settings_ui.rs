@@ -642,7 +642,7 @@ mod tests {
                 output.textures_delta.clear();
             }
             assert!(!ctx.has_requested_repaint(), "{page:?}");
-            assert!(page != Page::Maps || screen.maps.entries.len() > 50 || std::env::var_os("UNAWAKENED_DATA").is_none());
+            assert!(page != Page::Maps || screen.maps.entries.len() > 50);
         }
     }
 

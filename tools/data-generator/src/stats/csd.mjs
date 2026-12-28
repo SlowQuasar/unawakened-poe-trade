@@ -32,10 +32,13 @@ export function parseCsd(text, source = '<memory>') {
     return Array.from({ length: Number(count) }, () => {
       const line = next(), quote = line.indexOf('"');
       if (quote < 0) throw new Error(`${source}:${i}: missing template`);
-      const conditions = line.slice(0, quote).trim().split(/\s+/).filter(Boolean).map(range);
+      const before = line.slice(0, quote).trim().split(/\s+/).filter(Boolean);
+      // PoE2 marks texts for other places than items: table_only, gem_quality.
+      const isMark = word => /^[a-z_]+$/.test(word);
+      const conditions = before.filter(word => !isMark(word)).map(range);
       if (conditions.length !== dimensions) throw new Error(`${source}:${i}: wrong condition count`);
       const [template, ...tail] = tokens(line.slice(quote));
-      const handlers = [];
+      const handlers = before.filter(isMark).map(name => ({ name, args: [] }));
       let reminderstring;
       for (let t = 0; t < tail.length;) {
         const name = tail[t++], args = [];

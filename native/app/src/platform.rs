@@ -15,7 +15,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use crate::settings::{self, COMMANDS, Hotkey, t};
 
@@ -131,6 +131,14 @@ pub fn focus_game() {
         unsafe {
             let _ = SetForegroundWindow(game);
         }
+    }
+}
+
+/// The icon of the program file, see build.rs.
+fn own_icon() -> HICON {
+    unsafe {
+        let module = GetModuleHandleW(None).unwrap_or_default();
+        LoadIconW(Some(module.into()), PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default()
     }
 }
 
@@ -480,22 +488,20 @@ unsafe fn on_hotkey(id: i32) {
     }
 }
 
-unsafe fn tray_data(control: HWND) -> NOTIFYICONDATAW {
-    unsafe {
-        let mut data = NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: control,
-            uID: 1,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-            uCallbackMessage: WM_TRAY,
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
-            ..Default::default()
-        };
-        for (dst, src) in data.szTip.iter_mut().zip("Unawakened PoE Trade (native)\0".encode_utf16()) {
-            *dst = src;
-        }
-        data
+fn tray_data(control: HWND) -> NOTIFYICONDATAW {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: control,
+        uID: 1,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage: WM_TRAY,
+        hIcon: own_icon(),
+        ..Default::default()
+    };
+    for (dst, src) in data.szTip.iter_mut().zip("Unawakened PoE Trade (native)\0".encode_utf16()) {
+        *dst = src;
     }
+    data
 }
 
 unsafe fn tray_menu(window: HWND) {

@@ -132,17 +132,7 @@ fn english() {
 // EE2 renderer/specs/Parser/items.ts, see poe2.LICENSE.
 #[test]
 fn poe2() {
-    let Some(dir) = std::env::var_os("POE2_DATA_DIR") else {
-        println!("Skipping PoE2 fixtures: set POE2_DATA_DIR to renderer/public/data/en");
-        return;
-    };
-    let dir = Path::new(&dir);
-    let d = GameData::load(&if dir.join("en").is_dir() {
-        dir.join("en")
-    } else {
-        dir.into()
-    })
-    .unwrap();
+    let d = GameData::load(Path::new("../../data/poe2/en")).unwrap();
     let cases: Vec<Value> = serde_json::from_str(include_str!("poe2.json")).unwrap();
     assert_eq!(cases.len(), 32);
     for c in cases {

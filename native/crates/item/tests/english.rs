@@ -42,10 +42,8 @@ fn maps_have_modifiers_to_mark() {
     let list = item::DataSet::folder(Path::new("../../../renderer/public/data/ko")).map_modifiers().unwrap();
     assert!(list.len() > 200 && list.iter().any(|text| text == "지역에 고유 보스 #마리 등장" || text.contains("고유 보스")));
     assert!(list.is_sorted());
-    if let Ok(folder) = std::env::var("POE2_DATA_DIR_KO") {
-        let list = item::DataSet::folder(Path::new(&folder)).map_modifiers().unwrap();
-        assert!(list.len() > 50 && list.iter().any(|text| text == "몬스터의 원소 저항 #%"), "{}", list.len());
-    }
+    let list = item::DataSet::folder(Path::new("../../data/poe2/ko")).map_modifiers().unwrap();
+    assert!(list.len() > 50 && list.iter().any(|text| text == "몬스터의 원소 저항 #%"), "{}", list.len());
 }
 
 #[test]
