@@ -1,9 +1,10 @@
 //! What to search for: the editable conditions made from an item. No I/O and no UI here.
 
 use core_types::{Better, Game, Roll, StatFilter, StatKind, StatLine};
-use item::{ParsedItem, Rarity};
-use trade::{EquipmentFilter, ItemFilters, Query};
+use item::{AreaValue, ParsedItem, Rarity};
+use trade::{EquipmentFilter, FilterValue, ItemFilters, MoreFilter, Query};
 
+use crate::poe1;
 use crate::settings::{self, t};
 
 /// Percent a listing may be worse than the item. The user sets it for everything except items compared almost exactly (white bases, flasks, unidentified items).
@@ -51,6 +52,18 @@ pub enum Property {
     EnergyShield,
     Ward,
     Block,
+    Links,
+    WhiteSockets,
+    AreaLevel,
+    UnidentifiedTier,
+    /// The trade site's name of a heist job.
+    Job(&'static str),
+    WingsRevealed,
+    WingsTotal,
+    BasePercentile,
+    MemoryStrands,
+    Area(AreaValue),
+    Modifiers,
 }
 
 impl Property {
@@ -70,6 +83,37 @@ impl Property {
             Self::EnergyShield => t("에너지 보호막", "Energy shield"),
             Self::Ward => t("수호", "Ward"),
             Self::Block => t("막기 확률", "Block chance"),
+            Self::Links => t("연결", "Links"),
+            Self::WhiteSockets => t("흰 홈", "White sockets"),
+            Self::AreaLevel => t("지역 레벨", "Area level"),
+            Self::UnidentifiedTier => t("미확인 등급", "Unidentified tier"),
+            Self::Job(job) => match job {
+                "heist_lockpicking" => t("자물쇠 따기", "Lockpicking"),
+                "heist_brute_force" => t("완력", "Brute force"),
+                "heist_perception" => t("통찰력", "Perception"),
+                "heist_demolition" => t("파괴 공작", "Demolition"),
+                "heist_counter_thaumaturgy" => t("반-마석학", "Counter-thaumaturgy"),
+                "heist_trap_disarmament" => t("덫 해제", "Trap disarmament"),
+                "heist_agility" => t("민첩함", "Agility"),
+                "heist_deception" => t("기만", "Deception"),
+                _ => t("공학", "Engineering"),
+            },
+            Self::WingsRevealed => t("드러난 부속 건물", "Wings revealed"),
+            Self::WingsTotal => t("전체 부속 건물", "Total wings"),
+            Self::BasePercentile => t("기본 수치 백분위", "Base percentile"),
+            Self::MemoryStrands => t("기억 가닥", "Memory strands"),
+            Self::Area(value) => match value {
+                AreaValue::AtlasDrops => t("아틀라스 획득물", "Atlas drops"),
+                AreaValue::Quantity => t("아이템 수량", "Item quantity"),
+                AreaValue::Rarity => t("아이템 희귀도", "Item rarity"),
+                AreaValue::PackSize => t("무리 규모", "Pack size"),
+                AreaValue::MoreMaps => t("지도 더 많음", "More maps"),
+                AreaValue::MoreScarabs => t("갑충석 더 많음", "More scarabs"),
+                AreaValue::MoreCurrency => t("화폐 더 많음", "More currency"),
+                AreaValue::MoreCards => t("점술 카드 더 많음", "More divination cards"),
+                AreaValue::Sulphur => t("유황", "Sulphur"),
+            },
+            Self::Modifiers => t("속성 수", "Modifiers"),
         }
     }
 
@@ -77,7 +121,7 @@ impl Property {
     pub fn text(self, value: f64) -> String {
         let label = self.label();
         match self {
-            Self::ItemLevel | Self::Quality | Self::GemLevel | Self::MapTier => label.into(),
+            _ if self.is_basic() => label.into(),
             Self::Attacks => format!("{label} {value:.2}"),
             Self::Crit => format!("{label} {value:.2}%"),
             Self::Block => format!("{label} {value}%"),
@@ -87,13 +131,43 @@ impl Property {
 
     /// Shown as a small button above the modifiers; the others are rows of their own.
     pub fn is_basic(self) -> bool {
-        matches!(self, Self::ItemLevel | Self::Quality | Self::GemLevel | Self::MapTier)
+        self.equipment_key().is_none()
+    }
+
+    /// Where the trade site keeps a property that is neither basic nor a total.
+    fn site(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Self::Links => ("socket_filters", "links"),
+            Self::AreaLevel => ("map_filters", "area_level"),
+            Self::UnidentifiedTier => ("misc_filters", "unidentified_tier"),
+            Self::Job(job) => ("heist_filters", job),
+            Self::WingsRevealed => ("heist_filters", "heist_wings"),
+            Self::WingsTotal => ("heist_filters", "heist_max_wings"),
+            Self::BasePercentile => ("armour_filters", "base_defence_percentile"),
+            Self::MemoryStrands => ("misc_filters", "memory_level"),
+            Self::Area(AreaValue::Quantity) => ("map_filters", "map_iiq"),
+            Self::Area(AreaValue::Rarity) => ("map_filters", "map_iir"),
+            Self::Area(AreaValue::PackSize) => ("map_filters", "map_packsize"),
+            Self::Area(AreaValue::Sulphur) => ("map_filters", "chart_sulphur"),
+            _ => return None,
+        })
+    }
+
+    /// Some properties are searched like modifiers.
+    fn stat_id(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Area(AreaValue::MoreMaps) => "pseudo.pseudo_map_more_map_drops",
+            Self::Area(AreaValue::MoreScarabs) => "pseudo.pseudo_map_more_scarab_drops",
+            Self::Area(AreaValue::MoreCurrency) => "pseudo.pseudo_map_more_currency_drops",
+            Self::Area(AreaValue::MoreCards) => "pseudo.pseudo_map_more_card_drops",
+            Self::Modifiers => "pseudo.pseudo_number_of_affix_mods",
+            _ => return None,
+        })
     }
 
     /// The trade site's name of a weapon or defence total.
     fn equipment_key(self) -> Option<&'static str> {
         Some(match self {
-            Self::ItemLevel | Self::Quality | Self::GemLevel | Self::MapTier => return None,
             Self::Dps => "dps",
             Self::PhysicalDps => "pdps",
             Self::ElementalDps => "edps",
@@ -104,6 +178,7 @@ impl Property {
             Self::EnergyShield => "es",
             Self::Ward => "ward",
             Self::Block => "block",
+            _ => return None,
         })
     }
 }
@@ -114,6 +189,31 @@ pub struct PropertyRow {
     pub enabled: bool,
     pub min: Option<f64>,
     pub max: Option<f64>,
+}
+
+/// What a [`Flag`] adds to the search.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sends {
+    /// Group, key and option of the trade site.
+    Option(&'static str, &'static str, String),
+    Rarity(&'static str),
+    Stat(String),
+    /// At least one of these stats, once.
+    Any(Vec<String>),
+    /// Leave out listings with this stat.
+    Not(String),
+    /// The map area, by the site's code, with the kind of blight.
+    Area(String, String),
+}
+
+/// A condition that is on or off.
+#[derive(Clone, Debug)]
+pub struct Flag {
+    pub label: String,
+    pub enabled: bool,
+    /// Always sent and never shown.
+    pub hidden: bool,
+    pub sends: Sends,
 }
 
 pub struct Toggle {
@@ -130,9 +230,12 @@ pub struct Filters {
     discriminator: Option<String>,
     pub base_type: Option<String>,
     pub base_enabled: bool,
+    /// The user cannot choose between base and category.
+    base_fixed: bool,
     /// Searched when the base is left out.
     category: Option<String>,
-    nonunique: bool,
+    rarity: Option<&'static str>,
+    pub flags: Vec<Flag>,
     /// Rare and magic equipment has no useful price until a stat is picked.
     needs_stat: bool,
     /// Sums over several modifiers.
@@ -156,6 +259,9 @@ enum Kind {
     Viscera,
     Map,
     Gem,
+    /// Logbooks, temples and the like, searched by what is in them.
+    Area,
+    Heist,
     /// Currency, cards, fragments: the name says everything.
     Plain,
 }
@@ -166,9 +272,15 @@ fn kind(item: &ParsedItem) -> Kind {
         Some(Rarity::Currency | Rarity::DivinationCard | Rarity::Quest) => return Kind::Plain,
         _ => {}
     }
+    if ["Chronicle of Atzoatl", "Mirrored Tablet", "Expedition Logbook", "Forbidden Tome", "Mercenary Warrant"]
+        .contains(&item.ref_name.as_str())
+    {
+        return Kind::Area;
+    }
     if let Some(category) = item.trade_category() {
         return match category {
             "viscera" => Kind::Viscera,
+            "heistmission.contract" | "heistmission.blueprint" => Kind::Heist,
             "map.fragment" => Kind::Plain,
             "map" | "map.waystone" => Kind::Map,
             "flask" | "flask.charm" | "tincture" => Kind::Flask,
@@ -208,7 +320,7 @@ fn variable(line: &StatLine) -> bool {
 }
 
 /// Rounds down or up, keeping decimals only where they matter.
-fn round(value: f64, fractional: bool, up: bool) -> f64 {
+pub fn round(value: f64, fractional: bool, up: bool) -> f64 {
     let scale = match value.abs() {
         size if !fractional || size >= 10.0 => 1.0,
         size if size < 2.3 => 100.0,
@@ -234,7 +346,9 @@ fn limits(item: &ParsedItem, kind: Kind, line: &StatLine, range: f64) -> (Option
     let higher = line.better == Better::Higher;
     let perfect = low < high && if higher { roll.value >= high } else { roll.value <= low };
     let magic = item.rarity == Some(Rarity::Magic);
-    let percent = if magic && (item.corrupted || item.mirrored) || (unique || magic && kind == Kind::Jewel) && perfect {
+    let percent = if item.ref_name == "Mirrored Tablet" {
+        0.0
+    } else if magic && (item.corrupted || item.mirrored) || (unique || magic && kind == Kind::Jewel) && perfect {
         0.0
     } else if exact(item, kind) {
         EXACT_RANGE.min(range)
@@ -277,11 +391,16 @@ fn top_tier(item: &ParsedItem, line: &StatLine) -> bool {
 }
 
 fn poe1_stat(item: &ParsedItem, kind: Kind, line: &StatLine) -> bool {
+    if let Some(chosen) = poe1::chosen(item, line) {
+        return chosen;
+    }
     match kind {
+        Kind::Gem => line.kind == StatKind::Imbued,
+        Kind::Heist => matches!(line.kind, StatKind::Implicit | StatKind::Enchant),
         Kind::Map if item.rarity == Some(Rarity::Rare) && !item.unidentified => match line.kind {
             StatKind::Enchant => true,
             // What the map contains, such as a guardian or citadel.
-            _ => line.trade_ids.iter().any(|id| id.starts_with("implicit.stat_2563183002|")),
+            _ => poe1::map_content(line),
         },
         Kind::Viscera => line.kind == StatKind::Implicit,
         Kind::Special => true,
@@ -308,15 +427,7 @@ fn poe1_property(item: &ParsedItem, kind: Kind, property: Property, value: u32) 
         Property::ItemLevel => item_level(item, kind, value, 86),
         Property::Quality => quality(item, kind, value),
         Property::GemLevel => {
-            let special = ["Empower Support", "Enlighten Support", "Enhance Support"];
-            let max = if special.contains(&item.ref_name.as_str()) {
-                3
-            } else if item.ref_name.starts_with("Awakened ") {
-                5
-            } else {
-                20
-            };
-            Some((value, value >= max))
+            Some((value, value >= item.details.max_gem_level.unwrap_or(20)))
         }
         Property::MapTier => Some((value, true)),
         _ => None,
@@ -450,16 +561,32 @@ impl Filters {
     fn with(item: &ParsedItem, lines: Vec<StatLine>, range: f64, english: bool) -> Self {
         let kind = kind(item);
         let unique = item.rarity == Some(Rarity::Unique);
-        let craftable = equipment(kind) || kind == Kind::Map;
+        let craftable = equipment(kind) || matches!(kind, Kind::Map | Kind::Heist);
         let needs_stat = equipment(kind) && matches!(item.rarity, Some(Rarity::Magic | Rarity::Rare));
-        let category = item.trade_category().filter(|_| needs_stat);
+        let category_id = item.trade_category();
+        let category = category_id.filter(|_| needs_stat);
         // These are worth what their base is worth.
-        let by_base = matches!(category, None | Some("jewel.cluster" | "graft" | "heistmission.blueprint"));
+        let by_base = matches!(category, None | Some("jewel.cluster" | "graft"));
 
         let tick = needs_stat && !exact(item, kind);
-        let totals = if equipment(kind) { resistance_rows(item, &lines, tick, range) } else { Vec::new() };
+        let mut totals = if equipment(kind) { resistance_rows(item, &lines, tick, range) } else { Vec::new() };
+        let base_exact = exact(item, kind) || by_base;
+        let poe1 = item.game == Game::Poe1;
+        let gear = equipment(kind);
+        let mut flags = Vec::new();
+        let mut own = Vec::new();
+        if poe1 {
+            flags = poe1::flags(item, &lines, base_exact, gear || kind == Kind::Map, english);
+            own = poe1::properties(item, &lines, base_exact, kind == Kind::Map, range);
+            if gear {
+                totals.extend(poe1::totals(&lines, unique, tick, range));
+            }
+        }
+        // The chosen modifiers are the whole value of an unrevealed item.
+        let veiled = lines.iter().any(|line| line.kind == StatKind::Veiled);
         let mut stats: Vec<StatRow> = lines
             .into_iter()
+            .filter(|line| !poe1 || !poe1::worthless(item, line))
             .map(|line| {
                 let enabled = match item.game {
                     Game::Poe1 => poe1_stat(item, kind, &line),
@@ -473,7 +600,13 @@ impl Filters {
             unique_stats(item, kind, &mut stats);
         }
         for row in &mut stats {
+            if veiled {
+                row.enabled = row.line.kind == StatKind::Veiled;
+            }
             row.enabled &= row.searchable();
+        }
+        if veiled {
+            totals.iter_mut().for_each(|row| row.enabled = false);
         }
 
         let properties = [
@@ -489,34 +622,64 @@ impl Filters {
                 Game::Poe1 => poe1_property(item, kind, property, value),
                 Game::Poe2 => poe2_property(item, kind, property, value),
             }?;
+            let (min, max) = match property {
+                Property::MapTier => (min, Some(min)),
+                Property::ItemLevel if category_id == Some("jewel.cluster") && poe1 && !unique => poe1::cluster_level(value),
+                _ => (min, None),
+            };
             Some(PropertyRow {
                 property,
                 value: value.into(),
-                enabled,
+                enabled: enabled || veiled && property == Property::ItemLevel,
                 min: Some(min.into()),
-                max: (property == Property::MapTier).then(|| min.into()),
+                max: max.map(f64::from),
             })
         })
+        .chain(own)
         .chain(if equipment(kind) { equipment_rows(item, tick, range) } else { Vec::new() })
         .collect();
 
         // An unidentified one has a name only after the user picked it.
         let named = unique && (!item.unidentified || item.unique_base.is_some());
         let base_type = Some(item.base_type.clone()).filter(|base| !base.is_empty());
+        let details = &item.details;
+        // The site lists these gems under another name.
+        let gem = details.vaal.as_ref().or(details.plain_gem.as_ref());
         let base_query = match (english, named) {
+            _ if gem.is_some() => gem.map(|gem| if english { &gem.ref_name } else { &gem.name }.clone()),
             (false, _) => base_type.clone(),
             (true, true) => item.unique_base.clone(),
             (true, false) => Some(item.ref_name.clone()),
         };
+        let mut discriminator = item.trade_disc.clone();
+        let mut category = category.map(String::from);
+        let mut base_enabled = base_exact;
+        let blighted = matches!(discriminator.as_deref(), Some("blighted" | "uberblighted"));
+        if blighted {
+            // The site knows these maps by their area only.
+            (base_enabled, category) = (false, Some("map".into()));
+            if let (Some((name, code)), Some(kind)) = (&details.area, discriminator.take()) {
+                let sends = Sends::Area(code.clone(), kind);
+                flags.insert(0, Flag { label: name.clone(), enabled: true, hidden: false, sends });
+            }
+        } else if poe1 && item.ref_name == "Map" && !unique {
+            discriminator = Some("map".into());
+        }
 
         Self {
             name: named.then(|| if english { &item.ref_name } else { &item.name }.clone()),
             base_query,
-            discriminator: item.trade_disc.clone(),
+            discriminator,
             base_type,
-            base_enabled: by_base || exact(item, kind),
-            category: category.map(String::from),
-            nonunique: craftable && !unique,
+            base_enabled,
+            base_fixed: blighted,
+            category,
+            rarity: match kind {
+                // Their value is in being magic.
+                Kind::Jewel if poe1 && item.rarity == Some(Rarity::Magic) => Some("magic"),
+                _ => (craftable && !unique).then_some("nonunique"),
+            },
+            flags,
             needs_stat,
             totals,
             stats,
@@ -532,7 +695,7 @@ impl Filters {
 
     /// The base can only be left out when there is a category to search instead.
     pub fn base_optional(&self) -> bool {
-        self.category.is_some()
+        self.category.is_some() && !self.base_fixed
     }
 
     /// Whether to search without waiting for the user: each search uses up the shared rate limit.
@@ -544,6 +707,8 @@ impl Filters {
     pub fn can_search(&self) -> bool {
         self.name.is_some()
             || self.base_enabled && self.base_type.is_some()
+            || self.base_fixed
+            || self.flags.iter().any(|flag| flag.enabled && !flag.hidden)
             || self.stats.iter().chain(&self.totals).any(|row| row.enabled)
             || self.category.is_some() && self.properties.iter().any(|row| row.enabled)
     }
@@ -554,9 +719,11 @@ impl Filters {
             mirrored: self.mirrored,
             identified: self.identified,
             category: self.category.clone().filter(|_| !self.base_enabled),
-            nonunique: self.nonunique,
+            rarity: self.rarity,
             ..Default::default()
         };
+        let stat = |trade_ids, min, max| StatFilter { trade_ids, min, max, inverted: false };
+        let mut stats = Vec::new();
         for row in self.properties.iter().filter(|row| row.enabled) {
             let range = (row.min.map(|v| v.round() as u32), row.max.map(|v| v.round() as u32));
             match row.property {
@@ -564,17 +731,39 @@ impl Filters {
                 Property::Quality => filters.quality = range,
                 Property::GemLevel => filters.gem_level = range,
                 Property::MapTier => filters.map_tier = range,
-                _ => filters.equipment.extend(row.property.equipment_key().map(|key| EquipmentFilter {
-                    key,
-                    min: row.min,
-                    max: row.max,
-                })),
+                Property::WhiteSockets => {
+                    let white = serde_json::json!({ "w": row.min });
+                    filters.more.push(MoreFilter { group: "socket_filters", key: "sockets", value: FilterValue::Raw(white) });
+                }
+                property => {
+                    let equipment = |key| EquipmentFilter { key, min: row.min, max: row.max };
+                    filters.equipment.extend(property.equipment_key().map(equipment));
+                    let range = FilterValue::Range(row.min, row.max);
+                    filters.more.extend(property.site().map(|(group, key)| MoreFilter { group, key, value: range }));
+                    stats.extend(property.stat_id().map(|id| stat(vec![id.into()], row.min, row.max)));
+                }
+            }
+        }
+        let mut base_type = self.base_query.clone().filter(|_| self.base_enabled);
+        let mut discriminator = self.discriminator.clone().filter(|_| self.base_enabled);
+        let mut excluded = Vec::new();
+        for flag in self.flags.iter().filter(|flag| flag.enabled) {
+            match flag.sends.clone() {
+                Sends::Option(group, key, option) => {
+                    filters.more.push(MoreFilter { group, key, value: FilterValue::Option(option) });
+                }
+                Sends::Rarity(rarity) => filters.rarity = Some(rarity),
+                Sends::Stat(id) => stats.push(stat(vec![id], None, None)),
+                Sends::Any(ids) => stats.push(stat(ids, Some(1.0), None)),
+                Sends::Not(id) => excluded.push(id),
+                Sends::Area(code, kind) => (base_type, discriminator) = (Some(code), Some(kind)),
             }
         }
         Query {
             name: self.name.clone(),
-            base_type: self.base_query.clone().filter(|_| self.base_enabled),
-            discriminator: self.discriminator.clone().filter(|_| self.base_enabled),
+            base_type,
+            discriminator,
+            excluded,
             online_only: true,
             stats: self
                 .totals
@@ -585,9 +774,9 @@ impl Filters {
                     let (min, max) = flip(row.line.negated, (row.min, row.max));
                     StatFilter { trade_ids: row.line.trade_ids.clone(), min, max, inverted: row.line.inverted }
                 })
+                .chain(stats)
                 .collect(),
             filters,
-            ..Default::default()
         }
     }
 }
@@ -616,6 +805,7 @@ pub mod tests {
             mirrored: false,
             modifiers: Vec::new(),
             equipment: Default::default(),
+            details: Default::default(),
         }
     }
 
@@ -673,7 +863,7 @@ pub mod tests {
             assert_eq!(query.stats[0].min, Some(65.0));
             assert_eq!(query.name, None);
             assert_eq!((query.base_type, query.filters.category.as_deref()), (None, Some("armour.gloves")));
-            assert!(query.filters.nonunique);
+            assert_eq!(query.filters.rarity, Some("nonunique"));
             assert_eq!((query.filters.corrupted, query.filters.item_level), (Some(false), (None, None)));
             filters.base_enabled = true;
             let query = filters.query();
@@ -724,7 +914,7 @@ pub mod tests {
         assert_eq!(property(&filters, Property::Quality), (15.0, false));
         gem.gem_level = Some(7);
         assert!(!property(&Filters::new(&gem, vec![]), Property::GemLevel).1);
-        gem.ref_name = "Empower Support".into();
+        gem.details.max_gem_level = Some(3);
         gem.gem_level = Some(3);
         assert!(property(&Filters::new(&gem, vec![]), Property::GemLevel).1);
 
@@ -872,6 +1062,81 @@ pub mod tests {
     }
 
     #[test]
+    fn poe1_specials() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let data = root.join("../renderer/public/data/ko");
+        let names = item::GameData::load(&data).unwrap();
+        let stats = item::StatData::load(&data).unwrap();
+        let filters = |text: &str| {
+            let item = item::parse(text, Game::Poe1, &names).unwrap();
+            Filters::with(&item, item::match_stats(&item, &stats), 10.0, false)
+        };
+        let head = |class: &str, rarity: &str, rest: &str| format!("아이템 종류: {class}\n아이템 희귀도: {rarity}\n{rest}");
+        let more = |query: &Query, key: &str| {
+            query.filters.more.iter().find(|filter| filter.key == key).map(|filter| match &filter.value {
+                FilterValue::Option(option) => option.clone(),
+                other => format!("{other:?}"),
+            })
+        };
+
+        let base = filters(&head("갑옷", "일반", "바알 예복\n--------\n홈: B-B-B-B-B-B \n--------\n아이템 레벨: 86\n--------\n쉐이퍼 아이템"));
+        assert_eq!(property(&base, Property::Links), (6.0, true));
+        let query = base.query();
+        assert!(query.stats.iter().any(|stat| stat.trade_ids == ["pseudo.pseudo_has_shaper_influence"]));
+        assert_eq!(more(&query, "links").unwrap(), "Range(Some(6.0), None)");
+        assert_eq!(more(&query, "fractured_item").unwrap(), "false");
+        assert_eq!(more(&query, "split"), None);
+
+        let sample = |file: &str| {
+            std::fs::read_to_string(root.join("../docs/analysis/samples/ko").join(file)).unwrap()
+        };
+        let map = filters(&sample("3.30-rare-blighted-map.txt")).query();
+        assert_eq!((map.base_type.as_deref(), map.discriminator.as_deref()), (Some("64812"), Some("blighted")));
+        assert_eq!(more(&map, "map_blighted").unwrap(), "true");
+        assert_eq!(more(&map, "map_iir").unwrap(), "Range(Some(28.0), None)");
+        let map = filters(&sample("3.30-rare-nightmare-map.txt"));
+        assert_eq!(property(&map, Property::Area(AreaValue::MoreScarabs)), (85.0, true));
+        assert!(!property(&map, Property::Area(AreaValue::Rarity)).1);
+        let map = filters(&sample("3.30-rare-map-twice-corrupted.txt")).query();
+        assert_eq!(more(&map, "twice_corrupted").unwrap(), "true");
+        assert_eq!((map.discriminator.as_deref(), more(&map, "map_blighted").as_deref()), (Some("map"), Some("false")));
+
+        let gem = |name: &str, end: &str| {
+            filters(&format!("아이템 희귀도: 젬\n{name}\n--------\n레벨: 20 (최대)\n--------\n설명{end}\n--------\n타락"))
+        };
+        let query = gem("격려의 면죄", "").query();
+        assert_eq!((query.base_type.as_deref(), query.discriminator.as_deref()), (Some("면죄"), Some("alt_x")));
+        assert_eq!(more(&query, "gem_imbued").unwrap(), "false");
+        assert_eq!(gem("은총", "\n--------\n바알 은총").query().base_type.as_deref(), Some("바알 은총"));
+        let imbued = gem("은총", "\n--------\n1레벨 카오스 피해 추가 보조 효과 적용").query();
+        assert_eq!((imbued.stats.len(), more(&imbued, "gem_imbued")), (1, None));
+
+        let veiled = "반지\n금 반지\n--------\n아이템 레벨: 80\n--------\n{ 접두어 속성 부여 \"카타리나의 장막의\" }\n장막 접두어\n{ 접미어 속성 부여 \"곰의\" (등급: 1) }\n힘 +50";
+        let query = filters(&head("반지", "희귀", veiled)).query();
+        assert_eq!(query.stats.len(), 1);
+        assert!(query.stats[0].trade_ids[0].starts_with("veiled."));
+        assert_eq!(query.filters.item_level.0, Some(80));
+
+        let contract = "솜씨\n계약: 벙커\n--------\n지역 레벨: 83\n강탈 대상: 무언가 (환산 불가능한 가치)\n민첩함 필요(5레벨)\n--------\n아이템 레벨: 83";
+        let query = filters(&head("계약", "희귀", contract)).query();
+        assert_eq!(query.base_type.as_deref(), Some("계약: 벙커"));
+        assert_eq!(more(&query, "heist_agility").unwrap(), "Range(Some(5.0), None)");
+        assert_eq!(more(&query, "heist_objective_value").unwrap(), "priceless");
+        assert_eq!(more(&query, "area_level").unwrap(), "Range(Some(83.0), None)");
+
+        let temple = "앗조아틀의 연대기\n--------\n지역 레벨: 79\n--------\n열린 방:\n승천의 정점 (3등급)\n앗조아틀의 정점\n저장실 (1등급)\n막힌 방:\n타락의 현장 (3등급)";
+        let query = filters(&head("지도 조각", "일반", temple)).query();
+        assert_eq!(query.stats.len(), 2, "{:?}", query.stats);
+        assert_eq!(more(&query, "area_level").unwrap(), "Range(Some(78.0), None)");
+
+        let belt = "사냥꾼의 추적\n삿된 가죽 허리띠\n--------\n아이템 레벨: 80\n--------\n반짝이 버전 고유 아이템";
+        let query = filters(&head("허리띠", "고유", &belt.replace("삿된 ", "").replace("사냥꾼", "삿된 사냥꾼"))).query();
+        assert_eq!((query.name.as_deref(), query.filters.rarity), (Some("사냥꾼의 추적"), Some("uniquefoil")));
+        assert_eq!(more(&query, "foulborn_item").unwrap(), "true");
+        assert_eq!(more(&query, "vestigial").unwrap(), "false");
+    }
+
+    #[test]
     fn rounding_follows_the_reference() {
         assert_eq!(round(65.7, false, false), 65.0);
         assert_eq!(round(13.05, true, false), 13.0);
@@ -895,6 +1160,7 @@ pub mod tests {
                 let Ok(text) = std::fs::read_to_string(&file) else { continue };
                 let item = item::parse(&text, game, &names).unwrap();
                 let filters = Filters::new(&item, item::match_stats(&item, &stats));
+                println!("  flags {:?}", filters.flags);
                 println!("\n{} {:?} auto={}", file.file_name().unwrap().display(), kind(&item), filters.auto_search());
                 for row in filters.totals.iter().chain(&filters.stats) {
                     let mark = if !row.searchable() { '-' } else if row.enabled { 'x' } else { ' ' };

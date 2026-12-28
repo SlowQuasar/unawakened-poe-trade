@@ -31,6 +31,8 @@ pub struct Query {
     pub discriminator: Option<String>,
     pub online_only: bool,
     pub stats: Vec<core_types::StatFilter>,
+    /// Trade ids of stats a listing must not have.
+    pub excluded: Vec<String>,
     pub filters: ItemFilters,
 }
 /// Item conditions other than stats. `None` leaves a condition out.
@@ -45,10 +47,27 @@ pub struct ItemFilters {
     pub identified: Option<bool>,
     /// The trade site's category id, such as "accessory.belt".
     pub category: Option<String>,
-    /// Leave uniques out, for pricing a magic or rare item.
-    pub nonunique: bool,
+    /// The trade site's option, such as "nonunique" for pricing a magic or rare item.
+    pub rarity: Option<&'static str>,
     /// Weapon and defence totals.
     pub equipment: Vec<EquipmentFilter>,
+    /// Everything that only a few items have.
+    pub more: Vec<MoreFilter>,
+}
+
+/// A condition by the trade site's own names: its group, its key and the value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoreFilter {
+    pub group: &'static str,
+    pub key: &'static str,
+    pub value: FilterValue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilterValue {
+    Option(String),
+    Range(Option<f64>, Option<f64>),
+    Raw(Value),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,7 +102,11 @@ impl Query {
                     value[key] = if n == 0.0 { json!(0) } else { json!(n) };
                 }
             }
-            let filter = |id: &String| json!({"id":id,"value":value});
+            let filter = |id: &String| match id.starts_with("pseudo.pseudo_temple_") {
+                // 1 is an open room, 2 an obstructed one.
+                true => json!({"id":id,"value":{"option":1}}),
+                false => json!({"id":id,"value":value}),
+            };
             match stat.trade_ids.as_slice() {
                 [] => continue,
                 [id] => single.push(filter(id)),
@@ -95,6 +118,10 @@ impl Query {
         }
         if !single.is_empty() {
             groups.insert(0, json!({"type":"and","filters":single}));
+        }
+        if !self.excluded.is_empty() {
+            let filters: Vec<_> = self.excluded.iter().map(|id| json!({"id":id})).collect();
+            groups.push(json!({"type":"not","filters":filters}));
         }
         if !groups.is_empty() {
             body["query"]["stats"] = Value::Array(groups);
@@ -133,8 +160,21 @@ impl ItemFilters {
                 }
             }
         }
-        let rarity = self.nonunique.then_some("nonunique");
-        for (key, option) in [("category", self.category.as_deref()), ("rarity", rarity)] {
+        for MoreFilter { group, key, value } in &self.more {
+            let filter = &mut query["filters"][*group]["filters"][*key];
+            match value {
+                FilterValue::Raw(value) => *filter = value.clone(),
+                FilterValue::Option(option) => *filter = json!({"option":option}),
+                FilterValue::Range(min, max) => {
+                    for (bound, n) in [("min", min), ("max", max)] {
+                        if let Some(n) = n {
+                            filter[bound] = json!(n);
+                        }
+                    }
+                }
+            }
+        }
+        for (key, option) in [("category", self.category.as_deref()), ("rarity", self.rarity)] {
             if let Some(option) = option {
                 query["filters"]["type_filters"]["filters"][key] = json!({"option":option});
             }
@@ -604,7 +644,7 @@ mod tests {
                 }],
                 filters: ItemFilters {
                     category: Some("accessory.ring".into()),
-                    nonunique: true,
+                    rarity: Some("nonunique"),
                     ..Default::default()
                 },
                 online_only: true,
@@ -688,7 +728,11 @@ mod offline {
                 mirrored: Some(false),
                 identified: Some(true),
                 category: Some("accessory.belt".into()),
-                nonunique: true,
+                rarity: Some("nonunique"),
+                more: vec![
+                    MoreFilter { group: "socket_filters", key: "links", value: FilterValue::Range(Some(6.0), None) },
+                    MoreFilter { group: "trade_filters", key: "price", value: FilterValue::Option("divine".into()) },
+                ],
                 equipment: vec![
                     EquipmentFilter { key: "dps", min: Some(120.5), max: None },
                     EquipmentFilter { key: "ar", min: None, max: Some(300.0) },
@@ -702,7 +746,9 @@ mod offline {
                     "gem_level":{"min":3}, "corrupted":{"option":"false"},
                     "mirrored":{"option":"false"}, "identified":{"option":"true"}
                 }},
-                "map_filters":{"filters":{"map_tier":{"min":1,"max":1}}}
+                "map_filters":{"filters":{"map_tier":{"min":1,"max":1}}},
+                "socket_filters":{"filters":{"links":{"min":6.0}}},
+                "trade_filters":{"filters":{"price":{"option":"divine"}}}
             });
             let group = if game == Game::Poe1 { "misc_filters" } else { "type_filters" };
             expected[group]["filters"]["ilvl"] = json!({"min":75,"max":85});
@@ -718,6 +764,25 @@ mod offline {
             expected[armour]["filters"]["ar"] = json!({"max":300.0});
             assert_eq!(body["query"]["filters"], expected);
         }
+    }
+
+    #[test]
+    fn excluded_stats_and_temple_rooms() {
+        let room = core_types::StatFilter {
+            trade_ids: vec!["pseudo.pseudo_temple_apex".into()],
+            min: None,
+            max: None,
+            inverted: false,
+        };
+        let q = Query { stats: vec![room], excluded: vec!["x".into()], ..Default::default() };
+        let body: Value = parse(q.body(Game::Poe1).as_bytes()).unwrap();
+        assert_eq!(
+            body["query"]["stats"],
+            json!([
+                {"type":"and","filters":[{"id":"pseudo.pseudo_temple_apex","value":{"option":1}}]},
+                {"type":"not","filters":[{"id":"x"}]}
+            ])
+        );
     }
 
     #[test]

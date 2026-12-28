@@ -75,6 +75,8 @@ pub enum StatKind {
     Desecrated,
     Rune,
     Skill,
+    Veiled,
+    Imbued,
 }
 
 /// A stat condition for a trade search. `min` and `max` use the item's sign; the trade crate applies `inverted`.

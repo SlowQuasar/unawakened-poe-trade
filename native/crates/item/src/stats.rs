@@ -374,6 +374,9 @@ fn kind(k: ModifierKind) -> (StatKind, &'static str) {
         ModifierKind::Desecrated => (StatKind::Desecrated, "desecrated"),
         ModifierKind::Rune => (StatKind::Rune, "rune"),
         ModifierKind::Skill => (StatKind::Skill, "skill"),
+        ModifierKind::Veiled => (StatKind::Veiled, "veiled"),
+        ModifierKind::Imbued => (StatKind::Imbued, "imbued"),
+        ModifierKind::Pseudo => (StatKind::Pseudo, "pseudo"),
     }
 }
 
@@ -395,6 +398,11 @@ pub fn match_stats(item: &ParsedItem, data: &StatData) -> Vec<StatLine> {
                 let hit = parsed.find(|s, r| data.lookup(reader.as_mut()?, item, key, s, r));
                 if hit.is_none() && n > 1 {
                     continue;
+                }
+                if hit.is_none() && matches!(kind, StatKind::Imbued | StatKind::Pseudo) {
+                    // Descriptions and labels, not modifiers.
+                    lines = &lines[n..];
+                    break;
                 }
                 let hit = hit.unwrap_or_else(|| Matched {
                     ids: Vec::new(),

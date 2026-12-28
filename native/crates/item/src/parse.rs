@@ -1,4 +1,4 @@
-use crate::{Equipment, GameData, poe1, poe2};
+use crate::{Details, Equipment, GameData, details, poe1, poe2};
 use core_types::{Game, Lang};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,11 @@ pub enum ModifierKind {
     Desecrated,
     Rune,
     Skill,
+    Veiled,
+    /// A support that a gem has built in.
+    Imbued,
+    /// Rooms, factions and skills that the site searches like modifiers.
+    Pseudo,
 }
 #[derive(Debug)]
 pub struct Modifier {
@@ -52,6 +57,7 @@ pub struct ParsedItem {
     pub mirrored: bool,
     pub modifiers: Vec<Modifier>,
     pub equipment: Equipment,
+    pub details: Details,
 }
 impl ParsedItem {
     /// Makes an unidentified unique the one the user recognised.
@@ -180,6 +186,7 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
         mirrored: false,
         modifiers: vec![],
         equipment: Equipment::default(),
+        details: Details::default(),
     };
     if let Some(b) = base
         .strip_prefix("Superior ")
@@ -188,7 +195,10 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
         item.base_type = b.into();
     }
     match game {
-        Game::Poe1 => poe1::normalize(&mut item),
+        Game::Poe1 => {
+            details::strip_names(&mut item, head.len() == 1, d);
+            poe1::normalize(&mut item);
+        }
         Game::Poe2 => poe2::normalize(&mut item),
     }
     if rarity == Some(Magic) || rarity.is_none() {
@@ -209,9 +219,21 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
     if head.len() == 1 && rarity != Some(Magic) {
         item.name = item.base_type.clone();
     }
+    let single = item.base_type.as_str();
+    if let Some(record) = d.lookup(single).find(|r| &*r.namespace == "ITEM") {
+        (item.ref_name, item.category) = (record.ref_name.to_string(), record.category);
+    }
+    let heist = matches!(item.category, Some("Heist Contract" | "Heist Blueprint"));
     for section in sections {
         let mut active = false;
+        if game == Game::Poe1 {
+            Details::section(&mut item, section, d);
+        }
         for &l in section {
+            // These two have no section of their own and follow whatever comes last.
+            if game == Game::Poe1 && ["ITEM_EATER", "ITEM_EXARCH"].iter().any(|key| d.key(key) == Some(l)) {
+                continue;
+            }
             let val = |k| d.key(k).and_then(|p| l.strip_prefix(p));
             let eq = |k| d.key(k) == Some(l);
             if l.starts_with('{') && l.ends_with('}') {
@@ -226,6 +248,13 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
             let tagged = tag(l);
             if active {
                 let m = item.modifiers.last_mut().unwrap();
+                if game == Game::Poe1 && ["VEILED_PREFIX", "VEILED_SUFFIX"].iter().any(|key| d.key(key) == Some(l)) {
+                    // The site searches these by the name in the header.
+                    m.kind = ModifierKind::Veiled;
+                    let name = m.header.as_deref().and_then(|header| header.split('"').nth(1)).unwrap_or(l);
+                    m.lines.push(name.into());
+                    continue;
+                }
                 if let Some((line, k)) = tagged {
                     m.kind = k;
                     m.lines.push(line.into());
@@ -255,8 +284,11 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
                 item.map_tier = number(s)
             } else if rarity == Some(Gem) && item.gem_level.is_none() {
                 item.gem_level = val("GEM_LEVEL").and_then(number)
-            } else {
+            } else if game != Game::Poe1 || !item.details.read(l, heist, d) {
                 item.equipment.read(l, d);
+            }
+            if eq("TWICE_CORRUPTED") {
+                item.details.twice_corrupted = true;
             }
             if eq("CORRUPTED") || eq("DOUBLE_CORRUPTED") || eq("TWICE_CORRUPTED") {
                 item.corrupted = true;
@@ -267,9 +299,14 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
             if eq("UNIDENTIFIED") || matches!(l.split(" (").next(), Some("Unidentified" | "미확인"))
             {
                 item.unidentified = true;
+                if let Some((_, tier)) = l.split_once(" (") {
+                    item.details.unidentified_tier = tier.find(|c: char| c.is_ascii_digit()).and_then(|at| number(&tier[at..]));
+                }
             }
         }
     }
+    // Nothing can change it any more, and the trade site lists it as corrupted.
+    item.corrupted |= item.details.unmodifiable;
     let ns = match rarity {
         Some(Unique) if !item.unidentified => "UNIQUE",
         Some(Gem) => "GEM",
@@ -286,6 +323,9 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
         .find(|r| &*r.namespace == if rarity == Some(Gem) { "GEM" } else { "ITEM" });
     let base_ref = base_record.map(|r| &*r.ref_name);
     item.category = base_record.and_then(|r| r.category);
+    if game == Game::Poe1 {
+        item.details.look_up(base_record, d);
+    }
     if let Some(r) = d
         .lookup(query)
         .filter(|r| &*r.namespace == ns)

@@ -22,6 +22,23 @@ pub struct Record {
     #[serde(default, rename = "craftable", deserialize_with = "crate::category::from_craftable")]
     pub category: Option<Category>,
     unique: Option<Unique>,
+    pub(crate) gem: Option<Box<Gem>>,
+    /// Lowest and highest value by defence.
+    armour: Option<Box<Armour>>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Gem {
+    pub max_level: Option<u32>,
+    pub normal_variant: Option<Box<str>>,
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Armour {
+    ar: Option<(f64, f64)>,
+    ev: Option<(f64, f64)>,
+    es: Option<(f64, f64)>,
+    ward: Option<(f64, f64)>,
 }
 #[derive(Debug, Deserialize)]
 struct Unique {
@@ -30,6 +47,9 @@ struct Unique {
 impl Record {
     pub fn unique_base(&self) -> Option<&str> {
         self.unique.as_ref()?.base.as_deref()
+    }
+    pub(crate) fn defences(&self) -> [Option<(f64, f64)>; 4] {
+        self.armour.as_ref().map_or([None; 4], |a| [a.ar, a.ev, a.es, a.ward])
     }
 }
 
@@ -99,8 +119,26 @@ impl GameData {
                         | "TAG_WARD"
                         | "RUNIC_WARD"
                         | "BLOCK_CHANCE"
-                ) || key.starts_with("RARITY_"))
-                    && let Some(s) = literal(value.trim_start())
+                        | "SOCKETS"
+                        | "MEMORY_STRANDS"
+                        | "AREA_LEVEL"
+                        | "TALISMAN_TIER"
+                        | "SPLIT"
+                        | "UNMODIFIABLE"
+                        | "FOIL_UNIQUE"
+                        | "FOULBORN_NAME"
+                        | "VESTIGIAL_NAME"
+                        | "SECTION_SYNTHESISED"
+                        | "ITEM_FATED"
+                        | "ITEM_EATER"
+                        | "ITEM_EXARCH"
+                        | "VEILED_PREFIX"
+                        | "VEILED_SUFFIX"
+                        | "CHART_SULPHUR"
+                ) || ["RARITY_", "MAP_", "INFLUENCE_", "VISCERA_SLOT_", "HEIST_JOB_", "HEIST_TARGET_", "HEIST_WINGS_", "INCURSION_"]
+                    .iter()
+                    .any(|group| key.starts_with(group)))
+                    && let Some(s) = literal(value.trim_start()).or_else(|| pattern(value.trim_start()))
                 {
                     strings.push((key.into(), s.into_boxed_str()));
                 }
@@ -138,6 +176,15 @@ impl GameData {
         }
         found
     }
+    /// The first record with this English name. Slow, but only a few items need it.
+    pub(crate) fn by_ref(&self, namespace: &str, name: &str) -> Option<&Record> {
+        self.records.iter().find(|r| *r.ref_name == *name && *r.namespace == *namespace)
+    }
+    /// What stands for `(.*)` in a text the data file gives as a pattern.
+    pub(crate) fn inside<'a>(&self, k: &str, text: &'a str) -> Option<&'a str> {
+        let (before, after) = self.key(k)?.split_once('\0')?;
+        text.strip_prefix(before)?.strip_suffix(after).filter(|inside| !inside.is_empty())
+    }
     pub(crate) fn key(&self, k: &str) -> Option<&str> {
         self.strings
             .iter()
@@ -164,6 +211,13 @@ impl GameData {
                 .map(|(k, v)| k.len() + v.len())
                 .sum::<usize>()
     }
+}
+
+/// `/^Before (.*) after$/` as the two texts, with a zero character between them.
+fn pattern(s: &str) -> Option<String> {
+    let (before, after) = s.strip_prefix("/^")?.split_once("$/")?.0.split_once("(.*)")?;
+    let plain = |s: &str| !s.contains(['(', '[', '\\', '|', '*', '+', '?']);
+    (plain(before) && plain(after)).then(|| format!("{before}\0{after}"))
 }
 
 fn literal(s: &str) -> Option<String> {

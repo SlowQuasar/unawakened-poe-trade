@@ -331,7 +331,7 @@ fn chip(ui: &mut Ui, fields: &mut Fields, id: Id, row: &mut PropertyRow) {
                 row.enabled = !row.enabled;
             }
             let mut changed = fields.number(ui, id.with("min"), t("최소", "min"), &mut row.min, row.value);
-            if row.property == Property::MapTier {
+            if row.max.is_some() || row.property == Property::MapTier {
                 ui.label(muted("-"));
                 changed |= fields.number(ui, id.with("max"), t("최대", "max"), &mut row.max, row.value);
             }
@@ -341,13 +341,21 @@ fn chip(ui: &mut Ui, fields: &mut Fields, id: Id, row: &mut PropertyRow) {
 }
 
 fn chips(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
-    if filters.properties.is_empty() && filters.totals.is_empty() && filters.stats.is_empty() {
+    if filters.properties.is_empty() && filters.flags.iter().all(|flag| flag.hidden) && filters.totals.is_empty() && filters.stats.is_empty() {
         return;
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         for (index, row) in filters.properties.iter_mut().enumerate().filter(|(_, row)| row.property.is_basic()) {
             chip(ui, fields, Id::unique(("property", index)), row);
+        }
+        for flag in filters.flags.iter_mut().filter(|flag| !flag.hidden) {
+            let (edge, color) = if flag.enabled { (MUTED, TEXT) } else { (BAR, MUTED) };
+            let text = RichText::new(&flag.label).color(color);
+            let button = egui::Button::new(text).fill(BAR).stroke(Stroke::new(1.0, edge));
+            if ui.add(button.min_size(vec2(0.0, 24.0))).clicked() {
+                flag.enabled = !flag.enabled;
+            }
         }
         let own = filters.properties.iter().filter(|row| !row.property.is_basic()).map(|row| row.enabled);
         let rows: Vec<bool> = own.chain(filters.totals.iter().chain(&filters.stats).map(|row| row.enabled)).collect();
@@ -486,6 +494,8 @@ fn tag(ui: &mut Ui, kind: StatKind) {
         StatKind::Desecrated => (t("훼손된", "desecrated"), Color32::from_rgb(47, 133, 90), Color32::WHITE),
         StatKind::Rune => (t("룬", "rune"), Color32::from_rgb(44, 122, 123), Color32::WHITE),
         StatKind::Skill => (t("스킬", "skill"), plain, FAINT),
+        StatKind::Veiled => (t("장막", "veiled"), Color32::from_rgb(85, 60, 154), Color32::WHITE),
+        StatKind::Imbued => (t("각인된", "imbued"), plain, FAINT),
     };
     let side = if fill == plain { 0 } else { 4 };
     Frame::new().fill(fill).corner_radius(3).inner_margin(Margin::symmetric(side, 0)).show(ui, |ui| {
