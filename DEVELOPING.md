@@ -31,6 +31,18 @@ node installer/package.mjs --electron-update
 node installer/test.mjs
 ```
 
+# How to make the PoE1 modifiers
+
+```shell
+cd tools/data-generator
+npm ci
+node src/stats/build.mjs "D:\Kakaogames\Path of Exile\Content.ggpk"
+node --test src/stats/*.test.mjs src/poe2/*.test.mjs
+```
+
+The result is in `out/staging`. When the tests pass, copy it to `native/data/poe1`. Corrections belong in
+`src/stats/fixes.mjs`, not in the data, or the next run loses them.
+
 # How to release
 
 1. Set the version in `native/app/Cargo.toml` to `<year>.<month>.<number>`.

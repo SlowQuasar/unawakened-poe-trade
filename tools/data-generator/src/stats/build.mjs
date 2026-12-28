@@ -8,6 +8,7 @@ import { readAreaMods, classifyArea } from './area-mods.mjs';
 import { readSupportEffects, expandSupportDescription } from './support-effects.mjs';
 import { readPassiveOptions, expandPassiveDescription, addMixedClusterMatchers } from './item-options.mjs';
 import { readGrantedSkillDescriptions } from './granted-skills.mjs';
+import { applyFixes } from './fixes.mjs';
 
 const root = new URL('../../../../', import.meta.url);
 const staging = new URL('tools/data-generator/out/staging/', root);
@@ -363,6 +364,7 @@ export async function build() {
     report.languages[lang].added -= removed.size;
     report.generated = report.generated.filter(r => r.lang !== lang || !removed.has(r.ref));
     report.languages[lang].hashCollisions = collisions(rows);
+    applyFixes(rows);
     const finalStats = flatten(rows);
     const finalRefs = new Set(finalStats.map(s => s.ref));
     const finalMatchers = new Set(finalStats.flatMap(s => s.matchers.map(m => m.string)));
