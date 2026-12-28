@@ -1,8 +1,8 @@
 //! What to search for: the editable conditions made from an item. No I/O and no UI here.
 
-use core_types::{Better, Game, StatFilter, StatKind, StatLine};
+use core_types::{Better, Game, Roll, StatFilter, StatKind, StatLine};
 use item::{ParsedItem, Rarity};
-use trade::{ItemFilters, Query};
+use trade::{EquipmentFilter, ItemFilters, Query};
 
 /// Percent a listing may be worse than the item.
 const RANGE: f64 = 10.0;
@@ -41,6 +41,16 @@ pub enum Property {
     Quality,
     GemLevel,
     MapTier,
+    Dps,
+    PhysicalDps,
+    ElementalDps,
+    Attacks,
+    Crit,
+    Armour,
+    Evasion,
+    EnergyShield,
+    Ward,
+    Block,
 }
 
 impl Property {
@@ -50,7 +60,34 @@ impl Property {
             Self::Quality => "퀄리티",
             Self::GemLevel => "젬 레벨",
             Self::MapTier => "지도 등급",
+            Self::Dps => "총 DPS",
+            Self::PhysicalDps => "물리 DPS",
+            Self::ElementalDps => "원소 DPS",
+            Self::Attacks => "초당 공격 횟수",
+            Self::Crit => "치명타 확률",
+            Self::Armour => "방어도",
+            Self::Evasion => "회피",
+            Self::EnergyShield => "에너지 보호막",
+            Self::Ward => "수호",
+            Self::Block => "막기 확률",
         }
+    }
+
+    /// The trade site's name of a weapon or defence total.
+    fn equipment_key(self) -> Option<&'static str> {
+        Some(match self {
+            Self::ItemLevel | Self::Quality | Self::GemLevel | Self::MapTier => return None,
+            Self::Dps => "dps",
+            Self::PhysicalDps => "pdps",
+            Self::ElementalDps => "edps",
+            Self::Attacks => "aps",
+            Self::Crit => "crit",
+            Self::Armour => "ar",
+            Self::Evasion => "ev",
+            Self::EnergyShield => "es",
+            Self::Ward => "ward",
+            Self::Block => "block",
+        })
     }
 }
 
@@ -60,6 +97,20 @@ pub struct PropertyRow {
     pub enabled: bool,
     pub min: Option<f64>,
     pub max: Option<f64>,
+}
+
+impl PropertyRow {
+    /// Totals show their value, because the item itself does not.
+    pub fn text(&self) -> String {
+        let label = self.property.label();
+        match self.property {
+            Property::ItemLevel | Property::Quality | Property::GemLevel | Property::MapTier => label.into(),
+            Property::Attacks => format!("{label} {:.2}", self.value),
+            Property::Crit => format!("{label} {:.2}%", self.value),
+            Property::Block => format!("{label} {}%", self.value),
+            _ => format!("{label} {:.0}", self.value),
+        }
+    }
 }
 
 pub struct Toggle {
@@ -77,6 +128,8 @@ pub struct Filters {
     nonunique: bool,
     /// Rare and magic equipment has no useful price until a stat is picked.
     needs_stat: bool,
+    /// Sums over several modifiers.
+    pub totals: Vec<StatRow>,
     pub stats: Vec<StatRow>,
     pub properties: Vec<PropertyRow>,
     /// Search only for items with this corrupted state.
@@ -259,6 +312,7 @@ fn poe1_property(item: &ParsedItem, kind: Kind, property: Property, value: u32) 
             Some((value, value >= max))
         }
         Property::MapTier => Some((value, true)),
+        _ => None,
     }
 }
 
@@ -269,6 +323,7 @@ fn poe2_property(item: &ParsedItem, kind: Kind, property: Property, value: u32) 
         Property::Quality => quality(item, kind, value),
         Property::GemLevel => Some((value, value >= 20)),
         Property::MapTier => Some((value, true)),
+        _ => None,
     }
 }
 
@@ -292,6 +347,92 @@ fn quality(item: &ParsedItem, kind: Kind, value: u32) -> Option<(u32, bool)> {
     }
 }
 
+/// Weapon and defence totals. One that prices the item is ticked for magic and rare equipment.
+fn equipment_rows(item: &ParsedItem, tick: bool) -> Vec<PropertyRow> {
+    let mut rows = Vec::new();
+    let mut add = |property, value: f64, enabled: bool| {
+        let fractional = matches!(property, Property::Attacks | Property::Crit);
+        rows.push(PropertyRow {
+            property,
+            value,
+            enabled: tick && enabled,
+            min: Some(round(value * (1.0 - RANGE / 100.0), fractional, false)),
+            max: None,
+        });
+    };
+    if let Some(dps) = item.dps() {
+        // Other PoE1 weapons are mostly bought for spells or critical strikes.
+        let hits = item.game == Game::Poe2
+            || matches!(
+                item.trade_category(),
+                Some("weapon.oneaxe" | "weapon.twoaxe" | "weapon.onesword" | "weapon.twosword" | "weapon.bow" | "weapon.warstaff")
+            );
+        let physical = hits && dps.physical >= dps.total * 0.67;
+        let mixed = dps.total > dps.physical;
+        if mixed {
+            add(Property::Dps, dps.total, !physical);
+        }
+        if dps.physical > 0.0 {
+            add(Property::PhysicalDps, dps.physical, physical);
+        }
+        if dps.elemental > 0.0 {
+            add(Property::ElementalDps, dps.elemental, false);
+        }
+    }
+    let defences = item.defences();
+    let single = defences.iter().flatten().count() == 1;
+    let names = [Property::Armour, Property::Evasion, Property::EnergyShield, Property::Ward];
+    for (property, value) in names.into_iter().zip(defences) {
+        if let Some(value) = value {
+            add(property, value, single);
+        }
+    }
+    let shown = &item.equipment;
+    for (property, value) in
+        [(Property::Block, shown.block), (Property::Attacks, shown.attacks), (Property::Crit, shown.crit)]
+    {
+        if let Some(value) = value {
+            add(property, value, false);
+        }
+    }
+    rows
+}
+
+fn resistance_rows(item: &ParsedItem, lines: &[StatLine], tick: bool) -> Vec<StatRow> {
+    let sum = item::resistances(lines);
+    // On a unique a single line already says it.
+    if item.rarity == Some(Rarity::Unique) && sum.sources < 2 {
+        return Vec::new();
+    }
+    let row = |text: &str, id: &str, value: f64, enabled| StatRow {
+        line: StatLine {
+            text: format!("{text} +{value}%"),
+            kind: StatKind::Pseudo,
+            tier: None,
+            trade_ids: vec![format!("pseudo.pseudo_total_{id}resistance")],
+            roll: Some(Roll { value, range: None }),
+            better: Better::Higher,
+            inverted: false,
+            negated: false,
+        },
+        enabled: tick && enabled,
+        min: Some(round(value * (1.0 - RANGE / 100.0), false, false)),
+        max: None,
+    };
+    let (elemental, chaos) = (sum.elemental > 0.0, sum.chaos > 0.0);
+    let mut rows = Vec::new();
+    if elemental {
+        rows.push(row("원소 저항 합계", "elemental_", sum.elemental, true));
+    }
+    if chaos {
+        rows.push(row("카오스 저항 합계", "chaos_", sum.chaos, true));
+    }
+    if elemental && chaos {
+        rows.push(row("모든 저항 합계", "", sum.elemental + sum.chaos, false));
+    }
+    rows
+}
+
 impl Filters {
     pub fn new(item: &ParsedItem, lines: Vec<StatLine>) -> Self {
         let kind = kind(item);
@@ -302,6 +443,8 @@ impl Filters {
         // These are worth what their base is worth.
         let by_base = matches!(category, None | Some("jewel.cluster" | "graft" | "heistmission.blueprint"));
 
+        let tick = needs_stat && !exact(item, kind);
+        let totals = if equipment(kind) { resistance_rows(item, &lines, tick) } else { Vec::new() };
         let mut stats: Vec<StatRow> = lines
             .into_iter()
             .map(|line| {
@@ -341,6 +484,7 @@ impl Filters {
                 max: (property == Property::MapTier).then(|| min.into()),
             })
         })
+        .chain(if equipment(kind) { equipment_rows(item, tick) } else { Vec::new() })
         .collect();
 
         Self {
@@ -351,6 +495,7 @@ impl Filters {
             category: category.map(String::from),
             nonunique: craftable && !unique,
             needs_stat,
+            totals,
             stats,
             properties,
             // An uncorrupted item is worth more, so corrupted listings would mislead.
@@ -375,7 +520,7 @@ impl Filters {
     pub fn can_search(&self) -> bool {
         self.name.is_some()
             || self.base_enabled && self.base_type.is_some()
-            || self.stats.iter().any(|row| row.enabled)
+            || self.stats.iter().chain(&self.totals).any(|row| row.enabled)
             || self.category.is_some() && self.properties.iter().any(|row| row.enabled)
     }
 
@@ -395,6 +540,11 @@ impl Filters {
                 Property::Quality => filters.quality = range,
                 Property::GemLevel => filters.gem_level = range,
                 Property::MapTier => filters.map_tier = range,
+                _ => filters.equipment.extend(row.property.equipment_key().map(|key| EquipmentFilter {
+                    key,
+                    min: row.min,
+                    max: row.max,
+                })),
             }
         }
         Query {
@@ -403,8 +553,9 @@ impl Filters {
             discriminator: self.discriminator.clone().filter(|_| self.base_enabled),
             online_only: true,
             stats: self
-                .stats
+                .totals
                 .iter()
+                .chain(&self.stats)
                 .filter(|row| row.enabled && row.searchable())
                 .map(|row| {
                     let (min, max) = flip(row.line.negated, (row.min, row.max));
@@ -420,8 +571,6 @@ impl Filters {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use core_types::Roll;
-
     pub fn sample(game: Game, rarity: Rarity, class: &str) -> ParsedItem {
         ParsedItem {
             game,
@@ -442,6 +591,7 @@ pub mod tests {
             unidentified: false,
             mirrored: false,
             modifiers: Vec::new(),
+            equipment: Default::default(),
         }
     }
 
@@ -588,6 +738,64 @@ pub mod tests {
     }
 
     #[test]
+    fn totals_price_rare_equipment() {
+        let ticked = |filters: &Filters| -> Vec<Property> {
+            filters.properties.iter().filter(|row| row.enabled).map(|row| row.property).collect()
+        };
+        let mut axe = sample(Game::Poe1, Rarity::Rare, "양손 도끼");
+        axe.category = Some("Two-Handed Axe");
+        axe.quality = Some(20);
+        axe.equipment.physical = Some((100.0, 200.0));
+        axe.equipment.attacks = Some(1.5);
+        let filters = Filters::new(&axe, vec![]);
+        // Nothing but physical damage, so no separate total.
+        assert!(filters.properties.iter().all(|row| row.property != Property::Dps));
+        assert_eq!(ticked(&filters), [Property::PhysicalDps]);
+        assert!(filters.can_search() && !filters.auto_search());
+        let sent = filters.query().filters.equipment;
+        assert_eq!(sent, [EquipmentFilter { key: "pdps", min: Some(202.0), max: None }]);
+
+        axe.equipment.elemental = 200.0;
+        let filters = Filters::new(&axe, vec![]);
+        assert_eq!(ticked(&filters), [Property::Dps]);
+        assert_eq!(property(&filters, Property::ElementalDps), (270.0, false));
+        assert_eq!(property(&filters, Property::Attacks), (1.35, false));
+        axe.rarity = Some(Rarity::Unique);
+        assert_eq!(ticked(&Filters::new(&axe, vec![])), []);
+
+        let mut boots = sample(Game::Poe2, Rarity::Rare, "장화");
+        boots.category = Some("Boots");
+        boots.quality = Some(20);
+        boots.equipment.armour = Some(100.0);
+        assert_eq!(ticked(&Filters::new(&boots, vec![])), [Property::Armour]);
+        boots.equipment.evasion = Some(100.0);
+        assert_eq!(ticked(&Filters::new(&boots, vec![])), []);
+
+        let resistance = |id: &str, value| StatLine { trade_ids: vec![id.into()], ..line(value, None, Better::Higher) };
+        let lines = vec![
+            resistance("explicit.stat_3372524247", 30.0),
+            resistance("implicit.stat_2901986750", 10.0),
+            resistance("rune.stat_2923486259", 11.0),
+            resistance("explicit.stat_1", 99.0),
+        ];
+        let filters = Filters::new(&boots, lines.clone());
+        assert!(!filters.auto_search() && filters.can_search());
+        let sent = filters.query().stats;
+        let sent: Vec<_> = sent.iter().map(|stat| (stat.trade_ids[0].as_str(), stat.min)).collect();
+        assert_eq!(
+            sent,
+            [
+                ("pseudo.pseudo_total_elemental_resistance", Some(54.0)),
+                ("pseudo.pseudo_total_chaos_resistance", Some(9.0)),
+            ]
+        );
+        assert_eq!(filters.totals[2].line.text, "모든 저항 합계 +71%");
+        boots.rarity = Some(Rarity::Unique);
+        assert!(Filters::new(&boots, lines[..1].to_vec()).totals.is_empty());
+        assert!(Filters::new(&boots, lines).totals.iter().all(|row| !row.enabled));
+    }
+
+    #[test]
     fn rounding_follows_the_reference() {
         assert_eq!(round(65.7, false, false), 65.0);
         assert_eq!(round(13.05, true, false), 13.0);
@@ -612,7 +820,7 @@ pub mod tests {
                 let item = item::parse(&text, game, &names).unwrap();
                 let filters = Filters::new(&item, item::match_stats(&item, &stats));
                 println!("\n{} {:?} auto={}", file.file_name().unwrap().display(), kind(&item), filters.auto_search());
-                for row in &filters.stats {
+                for row in filters.totals.iter().chain(&filters.stats) {
                     let mark = if !row.searchable() { '-' } else if row.enabled { 'x' } else { ' ' };
                     println!("  [{mark}] {:?} {} {:?}..{:?}", row.line.kind, row.line.text, row.min, row.max);
                 }

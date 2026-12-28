@@ -1,4 +1,4 @@
-use crate::{GameData, poe1, poe2};
+use crate::{Equipment, GameData, poe1, poe2};
 use core_types::{Game, Lang};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +51,7 @@ pub struct ParsedItem {
     pub unidentified: bool,
     pub mirrored: bool,
     pub modifiers: Vec<Modifier>,
+    pub equipment: Equipment,
 }
 impl ParsedItem {
     /// The trade site's category id, such as "accessory.belt".
@@ -170,6 +171,7 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
         unidentified: false,
         mirrored: false,
         modifiers: vec![],
+        equipment: Equipment::default(),
     };
     if let Some(b) = base
         .strip_prefix("Superior ")
@@ -245,6 +247,8 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
                 item.map_tier = number(s)
             } else if rarity == Some(Gem) && item.gem_level.is_none() {
                 item.gem_level = val("GEM_LEVEL").and_then(number)
+            } else {
+                item.equipment.read(l, d);
             }
             if eq("CORRUPTED") || eq("DOUBLE_CORRUPTED") || eq("TWICE_CORRUPTED") {
                 item.corrupted = true;

@@ -47,6 +47,16 @@ pub struct ItemFilters {
     pub category: Option<String>,
     /// Leave uniques out, for pricing a magic or rare item.
     pub nonunique: bool,
+    /// Weapon and defence totals.
+    pub equipment: Vec<EquipmentFilter>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EquipmentFilter {
+    /// The trade site's name: dps, pdps, edps, aps, crit, ar, ev, es, ward or block.
+    pub key: &'static str,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
 }
 impl Query {
     fn body(&self, game: Game) -> String {
@@ -108,6 +118,18 @@ impl ItemFilters {
             for (bound, n) in [("min", min), ("max", max)] {
                 if let Some(n) = n {
                     query["filters"][group]["filters"][key][bound] = json!(n);
+                }
+            }
+        }
+        for EquipmentFilter { key, min, max } in &self.equipment {
+            let group = match (game, *key) {
+                (Game::Poe2, _) => "equipment_filters",
+                (Game::Poe1, "ar" | "ev" | "es" | "ward" | "block") => "armour_filters",
+                (Game::Poe1, _) => "weapon_filters",
+            };
+            for (bound, n) in [("min", min), ("max", max)] {
+                if let Some(n) = n {
+                    query["filters"][group]["filters"][*key][bound] = json!(n);
                 }
             }
         }
@@ -620,6 +642,10 @@ mod offline {
                 identified: Some(true),
                 category: Some("accessory.belt".into()),
                 nonunique: true,
+                equipment: vec![
+                    EquipmentFilter { key: "dps", min: Some(120.5), max: None },
+                    EquipmentFilter { key: "ar", min: None, max: Some(300.0) },
+                ],
             },
             ..Default::default()
         };
@@ -637,6 +663,12 @@ mod offline {
             let body: Value = parse(q.body(game).as_bytes()).unwrap();
             expected["type_filters"]["filters"]["category"] = json!({"option":"accessory.belt"});
             expected["type_filters"]["filters"]["rarity"] = json!({"option":"nonunique"});
+            let [weapon, armour] = match game {
+                Game::Poe1 => ["weapon_filters", "armour_filters"],
+                Game::Poe2 => ["equipment_filters"; 2],
+            };
+            expected[weapon]["filters"]["dps"] = json!({"min":120.5});
+            expected[armour]["filters"]["ar"] = json!({"max":300.0});
             assert_eq!(body["query"]["filters"], expected);
         }
     }

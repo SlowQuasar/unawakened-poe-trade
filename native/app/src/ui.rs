@@ -196,7 +196,7 @@ fn filter_rows(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
         ui.checkbox(&mut filters.base_enabled, format!("베이스: {base}"));
     }
     for (index, row) in filters.properties.iter_mut().enumerate() {
-        let label = RichText::new(row.property.label());
+        let label = RichText::new(row.text());
         let id = Id::unique(("property", index));
         let numbers = Some((&mut row.min, &mut row.max, row.value));
         filter_row(ui, fields, id, label, None, &mut row.enabled, true, numbers);
@@ -208,7 +208,7 @@ fn filter_rows(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
     if !filters.stats.is_empty() {
         ui.separator();
     }
-    for (index, row) in filters.stats.iter_mut().enumerate() {
+    for (index, row) in filters.totals.iter_mut().chain(&mut filters.stats).enumerate() {
         let searchable = row.searchable();
         let label = RichText::new(&row.line.text);
         let value = row.value().filter(|_| searchable);
@@ -650,6 +650,8 @@ mod tests {
         for (name, game, data, file) in [
             ("rare", Game::Poe2, "testdata/poe2/ko", "poe2/rare-belt-rawhide.txt"),
             ("unique", Game::Poe1, "testdata/poe1/ko", "3.30-unique-corrupted-implicit-kaoms-primacy.txt"),
+            ("gloves", Game::Poe2, "testdata/poe2/ko", "poe2/rare-gloves-armour.txt"),
+            ("axe", Game::Poe1, "testdata/poe1/ko", "3.30-unique-axe-jack.txt"),
             ("currency", Game::Poe2, "testdata/poe2/ko", "poe2/currency-gnawed-rib.txt"),
         ] {
             crate::snapshot::save(name, &mut load(game, data, file), [575, 850], 1.25);

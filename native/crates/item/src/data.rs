@@ -81,6 +81,19 @@ impl GameData {
                         | "DESECRATED_MODIFIER"
                         | "VISCERA_CLASS"
                         | "GRANTS_SKILL"
+                        | "PHYSICAL_DAMAGE"
+                        | "ELEMENTAL_DAMAGE"
+                        | "FIRE_DAMAGE"
+                        | "COLD_DAMAGE"
+                        | "LIGHTNING_DAMAGE"
+                        | "CRIT_CHANCE"
+                        | "ATTACK_SPEED"
+                        | "ARMOUR"
+                        | "EVASION"
+                        | "ENERGY_SHIELD"
+                        | "TAG_WARD"
+                        | "RUNIC_WARD"
+                        | "BLOCK_CHANCE"
                 ) || key.starts_with("RARITY_"))
                     && let Some(s) = literal(value.trim_start())
                 {
