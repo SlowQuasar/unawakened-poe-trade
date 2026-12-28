@@ -2,7 +2,7 @@
 //! Everything here runs on one thread with a message loop; other threads talk to it by posting messages.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 
 use core_types::Game;
@@ -14,7 +14,9 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, PWSTR, w};
+use windows::core::{HSTRING, PWSTR, w};
+
+use crate::settings::{self, Hotkey, t};
 
 pub const OVERLAY_WIDTH: i32 = 460;
 
@@ -36,14 +38,20 @@ const HK_PRICE: i32 = 1;
 const HK_TOGGLE: i32 = 2;
 const HK_CLOSE: i32 = 3;
 
+const WM_RESIZE_OVERLAY: u32 = WM_APP + 5;
+
 const MENU_AUTO: usize = 1;
 const MENU_POE1: usize = 2;
 const MENU_POE2: usize = 3;
-const MENU_QUIT: usize = 4;
+const MENU_SETTINGS: usize = 4;
+const MENU_QUIT: usize = 5;
 
 static OVERLAY: AtomicIsize = AtomicIsize::new(0);
 static CONTROL: AtomicIsize = AtomicIsize::new(0);
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
+static SETTINGS_WANTED: AtomicBool = AtomicBool::new(false);
+/// One bit per hotkey that another program already owns.
+static TAKEN: AtomicU32 = AtomicU32::new(0);
 
 struct State {
     events: Sender<Event>,
@@ -79,6 +87,17 @@ pub fn overlay_visible() -> bool {
     OVERLAY_VISIBLE.load(Ordering::Acquire)
 }
 
+/// Whether the tray asked for the settings since the last call.
+pub fn take_settings_request() -> bool {
+    SETTINGS_WANTED.swap(false, Ordering::AcqRel)
+}
+
+/// Whether another program owned the price and the toggle key when the game was last in front.
+pub fn taken_hotkeys() -> [bool; 2] {
+    let taken = TAKEN.load(Ordering::Acquire);
+    [HK_PRICE, HK_TOGGLE].map(|id| taken & 1 << id != 0)
+}
+
 fn post(message: u32) {
     if let Some(control) = hwnd(&CONTROL) {
         unsafe {
@@ -98,6 +117,11 @@ pub fn hide_overlay() {
 /// Takes the keyboard from the game, for typing into a field.
 pub fn focus_overlay() {
     post(WM_FOCUS_OVERLAY);
+}
+
+/// Applies a new window size from the settings.
+pub fn resize_overlay() {
+    post(WM_RESIZE_OVERLAY);
 }
 
 pub fn spawn(events: Sender<Event>) {
@@ -211,6 +235,10 @@ fn is_poe_process(window: HWND) -> bool {
 unsafe fn update_foreground() {
     unsafe {
         let foreground = GetForegroundWindow();
+        // Between two windows there is none for a moment.
+        if foreground.is_invalid() {
+            return;
+        }
         let is_overlay = hwnd(&OVERLAY) == Some(foreground);
 
         STATE.with_borrow_mut(|state| {
@@ -231,24 +259,36 @@ unsafe fn update_foreground() {
             if active != state.active {
                 state.active = active;
                 register_hotkeys(active.is_some());
-                if active.is_none() && !is_overlay {
-                    set_visible(state, false);
-                }
+            }
+            if active.is_none() && !is_overlay {
+                set_visible(state, false);
             }
         });
     }
 }
 
-/// Hotkeys exist only while the game is in front, so other programs keep Ctrl+D.
+/// Hotkeys exist only while the game is in front, so other programs keep their keys.
 unsafe fn register_hotkeys(on: bool) {
     unsafe {
         let Some(control) = hwnd(&CONTROL) else { return };
         if on {
-            for (id, modifiers, key) in [(HK_PRICE, MOD_CONTROL, VK_D), (HK_TOGGLE, MOD_SHIFT, VK_SPACE)] {
-                if RegisterHotKey(Some(control), id, modifiers | MOD_NOREPEAT, key.0 as u32).is_err() {
+            let settings = settings::current();
+            let mut taken = 0;
+            for (id, Hotkey { ctrl, shift, alt, key }) in
+                [(HK_PRICE, settings.price_key), (HK_TOGGLE, settings.toggle_key)]
+            {
+                let mut modifiers = MOD_NOREPEAT;
+                for (on, flag) in [(ctrl, MOD_CONTROL), (shift, MOD_SHIFT), (alt, MOD_ALT)] {
+                    if on {
+                        modifiers |= flag;
+                    }
+                }
+                if RegisterHotKey(Some(control), id, modifiers, key.into()).is_err() {
                     eprintln!("hotkey {id} is already used by another program");
+                    taken |= 1 << id;
                 }
             }
+            TAKEN.store(taken, Ordering::Release);
         } else {
             let _ = UnregisterHotKey(Some(control), HK_PRICE);
             let _ = UnregisterHotKey(Some(control), HK_TOGGLE);
@@ -260,8 +300,10 @@ unsafe fn set_visible(state: &State, visible: bool) {
     unsafe {
         let (Some(overlay), Some(control)) = (hwnd(&OVERLAY), hwnd(&CONTROL)) else { return };
         if visible {
-            let Some(area) = state.game_window.and_then(client_area) else { return };
-            let (x, y, width, height) = overlay_rect(area, state.cursor_at_press, dpi_scale(overlay));
+            // Without a game only the settings can be opened, from the tray.
+            let Some(area) = state.game_window.and_then(client_area).or_else(work_area) else { return };
+            let scale = dpi_scale(overlay) * settings::current().zoom as f32 / 100.0;
+            let (x, y, width, height) = overlay_rect(area, state.cursor_at_press, scale);
             let _ = SetWindowPos(
                 overlay,
                 Some(HWND_TOPMOST),
@@ -329,6 +371,15 @@ fn client_area(window: HWND) -> Option<RECT> {
     }
 }
 
+fn work_area() -> Option<RECT> {
+    unsafe {
+        let mut rect = RECT::default();
+        let out = Some(&raw mut rect as *mut _);
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, out, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).ok()?;
+        Some(rect)
+    }
+}
+
 /// Beside the stash when the cursor was on the left half, beside the inventory otherwise.
 fn overlay_rect(game: RECT, cursor: POINT, scale: f32) -> (i32, i32, i32, i32) {
     let game_width = game.right - game.left;
@@ -351,6 +402,11 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             WM_HOTKEY => on_hotkey(wparam.0 as i32),
             WM_SHOW_OVERLAY => STATE.with_borrow(|s| {
                 if let Some(state) = s && state.active.is_some() {
+                    set_visible(state, true);
+                }
+            }),
+            WM_RESIZE_OVERLAY if overlay_visible() => STATE.with_borrow(|s| {
+                if let Some(state) = s {
                     set_visible(state, true);
                 }
             }),
@@ -378,6 +434,18 @@ unsafe fn close_overlay() {
     }
 }
 
+unsafe fn open_overlay() {
+    unsafe {
+        STATE.with_borrow_mut(|s| {
+            if let Some(state) = s {
+                let _ = GetCursorPos(&mut state.cursor_at_press);
+                set_visible(state, true);
+            }
+        });
+        take_focus();
+    }
+}
+
 unsafe fn on_hotkey(id: i32) {
     unsafe {
         match id {
@@ -393,13 +461,7 @@ unsafe fn on_hotkey(id: i32) {
                     close_overlay();
                     return;
                 }
-                STATE.with_borrow_mut(|s| {
-                    if let Some(state) = s {
-                        let _ = GetCursorPos(&mut state.cursor_at_press);
-                        set_visible(state, true);
-                    }
-                });
-                take_focus();
+                open_overlay();
             }
             _ => {}
         }
@@ -417,7 +479,7 @@ unsafe fn tray_data(control: HWND) -> NOTIFYICONDATAW {
             hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
             ..Default::default()
         };
-        for (dst, src) in data.szTip.iter_mut().zip("Unawakened PoE Trade (시제품)\0".encode_utf16()) {
+        for (dst, src) in data.szTip.iter_mut().zip("Unawakened PoE Trade (native)\0".encode_utf16()) {
             *dst = src;
         }
         data
@@ -429,14 +491,15 @@ unsafe fn tray_menu(window: HWND) {
         let forced = STATE.with_borrow(|s| s.as_ref().and_then(|s| s.forced));
         let Ok(menu) = CreatePopupMenu() else { return };
         let mark = |on| if on { MF_CHECKED } else { MF_UNCHECKED };
-        let entries: [(usize, PCWSTR, bool); 4] = [
-            (MENU_AUTO, w!("게임 자동 인식"), forced.is_none()),
-            (MENU_POE1, w!("PoE1로 고정"), forced == Some(Game::Poe1)),
-            (MENU_POE2, w!("PoE2로 고정"), forced == Some(Game::Poe2)),
-            (MENU_QUIT, w!("종료"), false),
+        let entries = [
+            (MENU_AUTO, t("게임 자동 인식", "Detect the game"), forced.is_none()),
+            (MENU_POE1, t("PoE1로 고정", "Always PoE1"), forced == Some(Game::Poe1)),
+            (MENU_POE2, t("PoE2로 고정", "Always PoE2"), forced == Some(Game::Poe2)),
+            (MENU_SETTINGS, t("설정", "Settings"), false),
+            (MENU_QUIT, t("종료", "Quit"), false),
         ];
         for (id, label, checked) in entries {
-            let _ = AppendMenuW(menu, MF_STRING | mark(checked), id, label);
+            let _ = AppendMenuW(menu, MF_STRING | mark(checked), id, &HSTRING::from(label));
         }
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
@@ -449,6 +512,11 @@ unsafe fn tray_menu(window: HWND) {
             MENU_AUTO => None,
             MENU_POE1 => Some(Game::Poe1),
             MENU_POE2 => Some(Game::Poe2),
+            MENU_SETTINGS => {
+                SETTINGS_WANTED.store(true, Ordering::Release);
+                open_overlay();
+                return;
+            }
             MENU_QUIT => {
                 let _ = DestroyWindow(window);
                 return;

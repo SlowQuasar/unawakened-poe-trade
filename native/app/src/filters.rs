@@ -4,9 +4,9 @@ use core_types::{Better, Game, Roll, StatFilter, StatKind, StatLine};
 use item::{ParsedItem, Rarity};
 use trade::{EquipmentFilter, ItemFilters, Query};
 
-/// Percent a listing may be worse than the item.
-const RANGE: f64 = 10.0;
-/// The same for items compared almost exactly (white bases, flasks, unidentified items).
+use crate::settings::{self, t};
+
+/// Percent a listing may be worse than the item. The user sets it for everything except items compared almost exactly (white bases, flasks, unidentified items).
 const EXACT_RANGE: f64 = 2.0;
 
 pub struct StatRow {
@@ -56,20 +56,20 @@ pub enum Property {
 impl Property {
     pub fn label(self) -> &'static str {
         match self {
-            Self::ItemLevel => "아이템 레벨",
-            Self::Quality => "퀄리티",
-            Self::GemLevel => "젬 레벨",
-            Self::MapTier => "지도 등급",
-            Self::Dps => "총 DPS",
-            Self::PhysicalDps => "물리 DPS",
-            Self::ElementalDps => "원소 DPS",
-            Self::Attacks => "초당 공격 횟수",
-            Self::Crit => "치명타 확률",
-            Self::Armour => "방어도",
-            Self::Evasion => "회피",
-            Self::EnergyShield => "에너지 보호막",
-            Self::Ward => "수호",
-            Self::Block => "막기 확률",
+            Self::ItemLevel => t("아이템 레벨", "Item level"),
+            Self::Quality => t("퀄리티", "Quality"),
+            Self::GemLevel => t("젬 레벨", "Gem level"),
+            Self::MapTier => t("지도 등급", "Map tier"),
+            Self::Dps => t("총 DPS", "Total DPS"),
+            Self::PhysicalDps => t("물리 DPS", "Physical DPS"),
+            Self::ElementalDps => t("원소 DPS", "Elemental DPS"),
+            Self::Attacks => t("초당 공격 횟수", "Attacks per second"),
+            Self::Crit => t("치명타 확률", "Critical chance"),
+            Self::Armour => t("방어도", "Armour"),
+            Self::Evasion => t("회피", "Evasion"),
+            Self::EnergyShield => t("에너지 보호막", "Energy shield"),
+            Self::Ward => t("수호", "Ward"),
+            Self::Block => t("막기 확률", "Block chance"),
         }
     }
 
@@ -120,6 +120,8 @@ pub struct Toggle {
 
 pub struct Filters {
     name: Option<String>,
+    /// The base as the trade site calls it.
+    base_query: Option<String>,
     discriminator: Option<String>,
     pub base_type: Option<String>,
     pub base_enabled: bool,
@@ -213,7 +215,7 @@ fn round(value: f64, fractional: bool, up: bool) -> f64 {
     rounded / scale + 0.0
 }
 
-fn limits(item: &ParsedItem, kind: Kind, line: &StatLine) -> (Option<f64>, Option<f64>) {
+fn limits(item: &ParsedItem, kind: Kind, line: &StatLine, range: f64) -> (Option<f64>, Option<f64>) {
     let Some(roll) = line.roll else { return (None, None) };
     let (low, high) = roll.range.unwrap_or((roll.value, roll.value));
     let unique = item.rarity == Some(Rarity::Unique);
@@ -230,9 +232,9 @@ fn limits(item: &ParsedItem, kind: Kind, line: &StatLine) -> (Option<f64>, Optio
     let percent = if magic && (item.corrupted || item.mirrored) || (unique || magic && kind == Kind::Jewel) && perfect {
         0.0
     } else if exact(item, kind) {
-        EXACT_RANGE
+        EXACT_RANGE.min(range)
     } else {
-        RANGE
+        range
     };
     let delta = if unique { high - low } else { roll.value.abs() } * percent / 100.0;
     let fractional = [roll.value, low, high].iter().any(|value| value.fract() != 0.0);
@@ -348,7 +350,7 @@ fn quality(item: &ParsedItem, kind: Kind, value: u32) -> Option<(u32, bool)> {
 }
 
 /// Weapon and defence totals. One that prices the item is ticked for magic and rare equipment.
-fn equipment_rows(item: &ParsedItem, tick: bool) -> Vec<PropertyRow> {
+fn equipment_rows(item: &ParsedItem, tick: bool, range: f64) -> Vec<PropertyRow> {
     let mut rows = Vec::new();
     let mut add = |property, value: f64, enabled: bool| {
         let fractional = matches!(property, Property::Attacks | Property::Crit);
@@ -357,7 +359,7 @@ fn equipment_rows(item: &ParsedItem, tick: bool) -> Vec<PropertyRow> {
             value,
             enabled: tick && enabled,
             main: true,
-            min: Some(round(value * (1.0 - RANGE / 100.0), fractional, false)),
+            min: Some(round(value * (1.0 - range / 100.0), fractional, false)),
             max: None,
         });
     };
@@ -399,7 +401,7 @@ fn equipment_rows(item: &ParsedItem, tick: bool) -> Vec<PropertyRow> {
     rows
 }
 
-fn resistance_rows(item: &ParsedItem, lines: &[StatLine], tick: bool) -> Vec<StatRow> {
+fn resistance_rows(item: &ParsedItem, lines: &[StatLine], tick: bool, range: f64) -> Vec<StatRow> {
     let sum = item::resistances(lines);
     // On a unique a single line already says it.
     if item.rarity == Some(Rarity::Unique) && sum.sources < 2 {
@@ -417,25 +419,31 @@ fn resistance_rows(item: &ParsedItem, lines: &[StatLine], tick: bool) -> Vec<Sta
             negated: false,
         },
         enabled: tick && enabled,
-        min: Some(round(value * (1.0 - RANGE / 100.0), false, false)),
+        min: Some(round(value * (1.0 - range / 100.0), false, false)),
         max: None,
     };
     let (elemental, chaos) = (sum.elemental > 0.0, sum.chaos > 0.0);
     let mut rows = Vec::new();
     if elemental {
-        rows.push(row("원소 저항 합계", "elemental_", sum.elemental, true));
+        rows.push(row(t("원소 저항 합계", "Total elemental resistance"), "elemental_", sum.elemental, true));
     }
     if chaos {
-        rows.push(row("카오스 저항 합계", "chaos_", sum.chaos, true));
+        rows.push(row(t("카오스 저항 합계", "Total chaos resistance"), "chaos_", sum.chaos, true));
     }
     if elemental && chaos {
-        rows.push(row("모든 저항 합계", "", sum.elemental + sum.chaos, false));
+        rows.push(row(t("모든 저항 합계", "Total resistance"), "", sum.elemental + sum.chaos, false));
     }
     rows
 }
 
 impl Filters {
     pub fn new(item: &ParsedItem, lines: Vec<StatLine>) -> Self {
+        let settings = settings::current();
+        Self::with(item, lines, settings.range.into(), settings.global())
+    }
+
+    /// `english`: the global site knows items only by their English names.
+    fn with(item: &ParsedItem, lines: Vec<StatLine>, range: f64, english: bool) -> Self {
         let kind = kind(item);
         let unique = item.rarity == Some(Rarity::Unique);
         let craftable = equipment(kind) || kind == Kind::Map;
@@ -445,7 +453,7 @@ impl Filters {
         let by_base = matches!(category, None | Some("jewel.cluster" | "graft" | "heistmission.blueprint"));
 
         let tick = needs_stat && !exact(item, kind);
-        let totals = if equipment(kind) { resistance_rows(item, &lines, tick) } else { Vec::new() };
+        let totals = if equipment(kind) { resistance_rows(item, &lines, tick, range) } else { Vec::new() };
         let mut stats: Vec<StatRow> = lines
             .into_iter()
             .map(|line| {
@@ -453,7 +461,7 @@ impl Filters {
                     Game::Poe1 => poe1_stat(item, kind, &line),
                     Game::Poe2 => poe2_stat(item, kind, &line),
                 };
-                let (min, max) = flip(line.negated, limits(item, kind, &line));
+                let (min, max) = flip(line.negated, limits(item, kind, &line, range));
                 StatRow { line, enabled, min, max }
             })
             .collect();
@@ -486,13 +494,22 @@ impl Filters {
                 max: (property == Property::MapTier).then(|| min.into()),
             })
         })
-        .chain(if equipment(kind) { equipment_rows(item, tick) } else { Vec::new() })
+        .chain(if equipment(kind) { equipment_rows(item, tick, range) } else { Vec::new() })
         .collect();
 
+        let named = unique && !item.unidentified;
+        let base_type = Some(item.base_type.clone()).filter(|base| !base.is_empty());
+        let base_query = match (english, named) {
+            (false, _) => base_type.clone(),
+            (true, true) => item.unique_base.clone(),
+            (true, false) => Some(item.ref_name.clone()),
+        };
+
         Self {
-            name: (unique && !item.unidentified).then(|| item.name.clone()),
+            name: named.then(|| if english { &item.ref_name } else { &item.name }.clone()),
+            base_query,
             discriminator: item.trade_disc.clone(),
-            base_type: Some(item.base_type.clone()).filter(|base| !base.is_empty()),
+            base_type,
             base_enabled: by_base || exact(item, kind),
             category: category.map(String::from),
             nonunique: craftable && !unique,
@@ -512,11 +529,11 @@ impl Filters {
     pub fn other_conditions(&self) -> Vec<&'static str> {
         let mut active = Vec::new();
         if self.base_optional() && self.base_enabled {
-            active.push("같은 베이스");
+            active.push(t("같은 베이스", "same base"));
         }
         active.extend(self.properties.iter().filter(|row| !row.main && row.enabled).map(|row| row.property.label()));
         if let Some(corrupted) = self.corrupted.as_ref().filter(|corrupted| corrupted.enabled) {
-            active.push(if corrupted.value { "타락만" } else { "타락 제외" });
+            active.push(if corrupted.value { t("타락만", "corrupted") } else { t("타락 제외", "not corrupted") });
         }
         active
     }
@@ -564,7 +581,7 @@ impl Filters {
         }
         Query {
             name: self.name.clone(),
-            base_type: self.base_type.clone().filter(|_| self.base_enabled),
+            base_type: self.base_query.clone().filter(|_| self.base_enabled),
             discriminator: self.discriminator.clone().filter(|_| self.base_enabled),
             online_only: true,
             stats: self
@@ -749,6 +766,47 @@ pub mod tests {
             flask.game = game;
             let filters = Filters::new(&flask, vec![tier(2), tier(3)]);
             assert_eq!((enabled(&filters), filters.stats[0].min), (vec![true, false], Some(50.0)));
+        }
+    }
+
+    #[test]
+    fn the_global_site_gets_english_names() {
+        let mut item = sample(Game::Poe2, Rarity::Unique, "장갑");
+        (item.ref_name, item.unique_base) = ("Treefingers".into(), Some("Cast Mitts".into()));
+        let query = Filters::with(&item, vec![], 10.0, true).query();
+        assert_eq!((query.name.as_deref(), query.base_type.as_deref()), (Some("Treefingers"), Some("Cast Mitts")));
+        let mut base = sample(Game::Poe2, Rarity::Normal, "장갑");
+        base.ref_name = "Cast Mitts".into();
+        let filters = Filters::with(&base, vec![line(50.0, None, Better::Higher)], 0.0, true);
+        assert_eq!(filters.query().base_type.as_deref(), Some("Cast Mitts"));
+        assert_eq!((filters.base_type.as_deref(), filters.stats[0].min), (Some("주조한 미트"), Some(50.0)));
+    }
+
+    /// Sends four searches to the real site.
+    #[test]
+    #[ignore = "asks pathofexile.com whether it knows our English names"]
+    fn live_global_site() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let client = trade::Client::new(trade::GLOBAL, core_types::Lang::Ko).unwrap();
+        for (game, data, file) in [
+            (Game::Poe1, "testdata/poe1/ko", "3.30-unique-axe-jack.txt"),
+            (Game::Poe1, "testdata/poe1/ko", "rare-amulet-anointed-crafted.txt"),
+            (Game::Poe2, "testdata/poe2/ko", "poe2/rare-gloves-armour.txt"),
+            (Game::Poe2, "testdata/poe2/ko", "poe2/rare-belt-rawhide.txt"),
+        ] {
+            let names = item::GameData::load(&root.join(data)).unwrap();
+            let stats = item::StatData::load(&root.join(data)).unwrap();
+            let text = std::fs::read_to_string(root.join("../docs/analysis/samples/ko").join(file)).unwrap();
+            let item = item::parse(&text, game, &names).unwrap();
+            let mut filters = Filters::with(&item, item::match_stats(&item, &stats), 50.0, true);
+            filters.base_enabled = true;
+            for row in filters.stats.iter_mut().skip(1) {
+                row.enabled = false;
+            }
+            let query = filters.query();
+            let found = client.search(game, "Standard", &query).unwrap();
+            println!("{file}: {:?} {:?} -> {}", query.name, query.base_type, found.total);
+            std::thread::sleep(std::time::Duration::from_secs(5));
         }
     }
 

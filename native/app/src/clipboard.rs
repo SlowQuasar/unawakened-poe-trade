@@ -16,8 +16,14 @@ pub fn copy_item() -> Option<String> {
     let before = unsafe { GetClipboardSequenceNumber() };
     let ctrl_held = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
 
-    // The game must not see the D of Ctrl+D as still held.
-    send(&[key(VK_D, true)]);
+    // The game must not see the rest of the hotkey as still held.
+    let mut held = vec![key(VIRTUAL_KEY(crate::settings::current().price_key.key), true)];
+    for modifier in [VK_SHIFT, VK_MENU] {
+        if unsafe { GetAsyncKeyState(modifier.0 as i32) } < 0 {
+            held.push(key(modifier, true));
+        }
+    }
+    send(&held);
     if ctrl_held {
         send(&[key(VK_C, false), key(VK_C, true)]);
     } else {

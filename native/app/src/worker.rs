@@ -5,13 +5,14 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
-use core_types::{Game, Lang};
+use core_types::Game;
 use egui::Context;
 use item::{GameData, ParsedItem, StatData};
 use trade::{Client, Listing, Offer};
 
 use crate::filters::Filters;
 use crate::platform::{self, Event};
+use crate::settings::{self, t};
 
 #[derive(Default)]
 pub enum Search {
@@ -40,6 +41,7 @@ pub struct View {
     pub revision: u64,
     pub search: Search,
     pub notice: Option<String>,
+    pub settings_open: bool,
 }
 
 pub type Shared = Arc<Mutex<View>>;
@@ -49,12 +51,16 @@ pub enum Job {
     /// Search again, for example after another league was picked.
     /// Currency goes to the exchange if `exchange` is set, otherwise to the item listings.
     Search { exchange: bool },
+    /// The language or the trade site was changed in the settings.
+    Reload,
 }
 
 struct Worker {
     view: Shared,
     ctx: Context,
     client: Client,
+    /// The language and the site that `client` and the data belong to.
+    source: (bool, bool),
     data: Option<(Game, GameData, StatData)>,
     /// Exchange tags by item name, fetched when the first stackable item is checked.
     tags: Option<HashMap<Box<str>, Box<str>>>,
@@ -69,7 +75,8 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
             let mut worker = Worker {
                 view,
                 ctx,
-                client: Client::new(trade::KAKAO, Lang::Ko).expect("cannot start the trade client"),
+                client: client(),
+                source: source(),
                 data: None,
                 tags: None,
                 jobs,
@@ -83,13 +90,25 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
                         view.item = None;
                         view.filters = None;
                         view.search = Search::Idle;
+                        view.settings_open = false;
                         view.revision += 1;
                     }),
                     Job::Search { exchange } => worker.search(exchange),
+                    Job::Reload => worker.reload(),
                 }
             }
         })
         .expect("cannot start the worker thread");
+}
+
+fn source() -> (bool, bool) {
+    let settings = settings::current();
+    (settings.english, settings.global())
+}
+
+fn client() -> Client {
+    let settings = settings::current();
+    Client::new(settings.host(), settings.lang()).expect("cannot start the trade client")
 }
 
 fn data_dir(game: Game) -> PathBuf {
@@ -101,7 +120,7 @@ fn data_dir(game: Game) -> PathBuf {
         Game::Poe1 => "poe1",
         Game::Poe2 => "poe2",
     })
-    .join("ko")
+    .join(if settings::current().english { "en" } else { "ko" })
 }
 
 /// The current challenge league comes before the permanent ones.
@@ -117,6 +136,7 @@ fn drop_stale(pending: &mut VecDeque<Job>) {
     let mut later_game = false;
     let mut later_item = false;
     let mut later_search = false;
+    let mut later_reload = false;
     let mut kept = VecDeque::new();
     while let Some(job) = pending.pop_back() {
         let keep = match job {
@@ -125,6 +145,7 @@ fn drop_stale(pending: &mut VecDeque<Job>) {
                 !std::mem::replace(&mut later_item, true) && !later_game
             }
             Job::Search { .. } => !std::mem::replace(&mut later_search, true),
+            Job::Reload => !std::mem::replace(&mut later_reload, true),
         };
         if keep {
             kept.push_front(job);
@@ -140,11 +161,21 @@ fn drop_stale(pending: &mut VecDeque<Job>) {
 fn explain(error: &trade::Error) -> String {
     match error {
         trade::Error::RateLimited { wait } => {
-            format!("요청 한도에 도달했습니다. {}초 뒤에 다시 시도하세요.", wait.as_secs_f32().ceil())
+            let seconds = wait.as_secs_f32().ceil();
+            match t("ko", "en") {
+                "en" => format!("Request limit reached. Try again in {seconds} s."),
+                _ => format!("요청 한도에 도달했습니다. {seconds}초 뒤에 다시 시도하세요."),
+            }
         }
-        trade::Error::Http { status, message } => format!("거래소 오류 {status}: {message}"),
-        trade::Error::Network(message) => format!("거래소에 연결하지 못했습니다: {message}"),
-        trade::Error::Parse(message) => format!("거래소 응답을 읽지 못했습니다: {message}"),
+        trade::Error::Http { status, message } => {
+            format!("{} {status}: {message}", t("거래소 오류", "Trade site error"))
+        }
+        trade::Error::Network(message) => {
+            format!("{}: {message}", t("거래소에 연결하지 못했습니다", "Cannot reach the trade site"))
+        }
+        trade::Error::Parse(message) => {
+            format!("{}: {message}", t("거래소 응답을 읽지 못했습니다", "Cannot read the trade site's answer"))
+        }
     }
 }
 
@@ -189,18 +220,36 @@ impl Worker {
         self.ctx.request_repaint();
     }
 
+    /// Follows the settings. Does nothing, and sends nothing, when they are the same as before.
+    fn reload(&mut self) {
+        if self.source == source() {
+            return;
+        }
+        self.source = source();
+        self.client = client();
+        let game = self.view.lock().unwrap().game;
+        if let Some(game) = game {
+            self.change_game(game);
+        }
+    }
+
     fn change_game(&mut self, game: Game) {
         // Free the other game's data before loading, so both are never in memory.
         self.data = None;
         self.tags = None;
         self.update(|view| {
-            *view = View { game: Some(game), revision: view.revision + 1, ..Default::default() };
+            *view = View {
+                game: Some(game),
+                revision: view.revision + 1,
+                settings_open: view.settings_open,
+                ..Default::default()
+            };
         });
         let dir = data_dir(game);
         match GameData::load(&dir).and_then(|data| Ok((game, data, StatData::load(&dir)?))) {
             Ok(data) => self.data = Some(data),
             Err(error) => {
-                self.update(|view| view.notice = Some(format!("데이터를 읽지 못했습니다: {} ({error})", dir.display())));
+                self.update(|view| view.notice = Some(format!("{}: {} ({error})", t("데이터를 읽지 못했습니다", "Cannot read the data"), dir.display())));
                 return;
             }
         }
@@ -211,20 +260,40 @@ impl Worker {
         match self.client.leagues(game) {
             Ok(leagues) => {
                 let leagues: Vec<String> = leagues.into_iter().map(|league| league.id).collect();
+                let settings = settings::current();
+                let last = settings.leagues.get(&settings.league_key(game)).filter(|last| leagues.contains(last));
+                let league = last.cloned().or_else(|| default_league(&leagues));
                 self.update(|view| {
-                    view.league = default_league(&leagues);
+                    view.league = league;
                     view.leagues = leagues;
                 });
             }
-            Err(error) => self.update(|view| view.notice = Some(format!("리그 목록을 받지 못했습니다: {}", explain(&error)))),
+            Err(error) => self.update(|view| view.notice = Some(format!("{}: {}", t("리그 목록을 받지 못했습니다", "Cannot get the leagues"), explain(&error)))),
         }
     }
 
     fn price_check(&mut self, game: Game) {
+        self.reload();
         if self.data.as_ref().is_none_or(|(loaded, ..)| *loaded != game) {
             return;
         }
         let Some(text) = crate::clipboard::copy_item() else { return };
+        if item::item_language(&text) != Some(settings::current().lang()) {
+            self.update(|view| {
+                (view.item, view.filters, view.search) = (None, None, Search::Idle);
+                view.settings_open = false;
+                view.revision += 1;
+                view.notice = Some(
+                    t(
+                        "게임이 영어로 되어 있습니다. 설정에서 언어를 English로 바꾸세요.",
+                        "The game is in Korean. Change the language to 한국어 in the settings.",
+                    )
+                    .into(),
+                );
+            });
+            platform::show_overlay();
+            return;
+        }
         let Some((_, data, stats)) = &self.data else { return };
         let parsed = item::parse(&text, game, data).map(|item| {
             let filters = Filters::new(&item, item::match_stats(&item, stats));
@@ -233,6 +302,7 @@ impl Worker {
         let search = parsed.as_ref().is_ok_and(|(_, filters)| filters.auto_search());
         self.update(|view| {
             view.revision += 1;
+            view.settings_open = false;
             view.search = if search { Search::Running } else { Search::Idle };
             match parsed {
                 Ok((item, filters)) => {
@@ -243,7 +313,7 @@ impl Worker {
                 Err(error) => {
                     view.item = None;
                     view.filters = None;
-                    view.notice = Some(format!("아이템을 해석하지 못했습니다: {error:?}"));
+                    view.notice = Some(format!("{}: {error:?}", t("아이템을 해석하지 못했습니다", "Cannot read the item")));
                 }
             }
         });
