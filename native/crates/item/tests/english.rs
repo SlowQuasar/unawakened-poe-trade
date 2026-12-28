@@ -36,3 +36,27 @@ fn an_unidentified_unique_gets_its_choices() {
     assert_eq!((item.ref_name.as_str(), item.unique_base.as_deref()), ("Jack, the Axe", Some("Vaal Hatchet")));
     assert!(names.uniques_of("No Such Base").is_empty());
 }
+
+#[test]
+fn maps_have_modifiers_to_mark() {
+    let list = item::DataSet::folder(Path::new("../../../renderer/public/data/ko")).map_modifiers().unwrap();
+    assert!(list.len() > 200 && list.iter().any(|text| text == "지역에 고유 보스 #마리 등장" || text.contains("고유 보스")));
+    assert!(list.is_sorted());
+    if let Ok(folder) = std::env::var("POE2_DATA_DIR_KO") {
+        let list = item::DataSet::folder(Path::new(&folder)).map_modifiers().unwrap();
+        assert!(list.len() > 50 && list.iter().any(|text| text == "몬스터의 원소 저항 #%"), "{}", list.len());
+    }
+}
+
+#[test]
+fn data_inside_the_program_reads_the_same() {
+    let folder = Path::new("../../../renderer/public/data/ko");
+    let read = |name| &*fs::read(folder.join(name)).unwrap().leak();
+    let set = item::DataSet::embedded(read("items.ndjson"), read("stats.ndjson"), read("client_strings.js"));
+    let (names, stats) = (GameData::open(&set).unwrap(), StatData::open(&set).unwrap());
+    let text = fs::read_to_string("../../../renderer/test/fixtures/ko/3.30-rare-map-atlas-drops.txt").unwrap();
+    let item = parse(&text, Poe1, &names).unwrap();
+    let expected = match_stats(&item, &StatData::load(folder).unwrap());
+    assert!(!expected.is_empty());
+    assert_eq!(match_stats(&item, &stats), expected);
+}

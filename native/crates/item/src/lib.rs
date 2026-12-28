@@ -2,6 +2,8 @@ mod category;
 mod data;
 mod equipment;
 mod parse;
+mod source;
+pub use source::DataSet;
 mod poe1;
 mod poe2;
 

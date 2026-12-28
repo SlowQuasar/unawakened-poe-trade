@@ -179,6 +179,12 @@ pub struct Settings {
     pub range: u32,
     /// Size of the window in percent.
     pub zoom: u32,
+    /// A private league, offered next to the public ones.
+    pub private_league: String,
+    pub show_seller: bool,
+    /// Puts back what was on the clipboard before we used it.
+    pub restore_clipboard: bool,
+    pub auto_update: bool,
     pub commands: Vec<Command>,
     /// How dangerous the user finds a map modifier, by `mark_key`.
     pub map_marks: BTreeMap<String, Mark>,
@@ -195,6 +201,10 @@ impl Settings {
             toggle_key: Hotkey { ctrl: false, shift: true, alt: false, key: 0x20 },
             range: 10,
             zoom: 100,
+            private_league: String::new(),
+            show_seller: true,
+            restore_clipboard: false,
+            auto_update: true,
             commands: vec![Command::new("/hideout", "F5"), Command::new("/exit", "F9")],
             map_marks: BTreeMap::new(),
             leagues: BTreeMap::new(),
@@ -221,6 +231,7 @@ impl Settings {
     fn repaired(mut self) -> Self {
         self.range = self.range.clamp(*RANGES.start(), *RANGES.end());
         self.zoom = self.zoom.clamp(*ZOOMS.start(), *ZOOMS.end());
+        self.private_league = self.private_league.trim().into();
         self.commands.truncate(COMMANDS);
         if self.price_key == self.toggle_key {
             (self.price_key, self.toggle_key) = (Self::new().price_key, Self::new().toggle_key);
@@ -256,6 +267,7 @@ fn from_electron(text: &str) -> Option<Settings> {
     let mut new = Settings::new();
     new.english = old["language"] == "en";
     new.global_site = old["useIntlSite"] == true;
+    new.restore_clipboard = old["restoreClipboard"] == true;
     if let Some(key) = old["overlayKey"].as_str().and_then(|key| key.parse().ok()) {
         new.toggle_key = key;
     }
@@ -265,6 +277,9 @@ fn from_electron(text: &str) -> Option<Settings> {
     }
     if let Some(league) = old["leagueId"].as_str() {
         new.leagues.insert(new.league_key(Game::Poe1), league.into());
+        if league.contains("(PL") {
+            new.private_league = league.into();
+        }
     }
     if let Some(commands) = old["commands"].as_array() {
         new.commands = commands
@@ -300,6 +315,7 @@ fn from_electron(text: &str) -> Option<Settings> {
     {
         new.price_key = key;
     }
+    new.show_seller = price["showSeller"] != false;
     if let Some(range) = price["searchStatRange"].as_u64() {
         new.range = range.min(50) as u32;
     }
@@ -326,6 +342,28 @@ pub fn t(korean: &'static str, english: &'static str) -> &'static str {
 
 fn folder() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("unawakened-poe-trade"))
+}
+
+/// Holds a file open that no other copy of the program can open. Waits a little, because after an
+/// update the old copy may still be closing.
+pub fn only_one() -> Option<Option<std::fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARING_VIOLATION: i32 = 32;
+    let Some(folder) = folder() else { return Some(None) };
+    let _ = std::fs::create_dir_all(&folder);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false).share_mode(0);
+    for _ in 0..30 {
+        match options.open(folder.join("native.lock")) {
+            Ok(file) => return Some(Some(file)),
+            Err(error) if error.raw_os_error() == Some(SHARING_VIOLATION) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            // A folder that cannot be written must not keep the program from starting.
+            Err(_) => return Some(None),
+        }
+    }
+    None
 }
 
 fn store(settings: Settings) {
@@ -397,14 +435,15 @@ mod tests {
 
     #[test]
     fn takes_over_the_old_settings() {
-        let old = r#"{"language":"ko","useIntlSite":true,"overlayKey":"Alt + F2","fontSize":22,"leagueId":"Covens",
+        let old = r#"{"language":"ko","useIntlSite":true,"overlayKey":"Alt + F2","fontSize":22,"restoreClipboard":true,"leagueId":"Covens (PL123)",
             "commands":[{"text":"/hideout","hotkey":"F5","send":true},{"text":"@last ty","hotkey":null,"send":false},{"text":"/a","hotkey":"F5"}],
             "widgets":[{"wmType":"menu"},{"wmType":"item-check","maps":{"profile":2,"selectedStats":[
-                {"matcher":"플레이어의 방어도 #% 감폭","decision":"dw-"},{"matcher":"지역에 고유 보스 2마리 등장","decision":"-s-"}]}},{"wmType":"price-check","hotkey":"E","hotkeyHold":"Alt","searchStatRange":0}]}"#;
+                {"matcher":"플레이어의 방어도 #% 감폭","decision":"dw-"},{"matcher":"지역에 고유 보스 2마리 등장","decision":"-s-"}]}},{"wmType":"price-check","hotkey":"E","hotkeyHold":"Alt","searchStatRange":0,"showSeller":false}]}"#;
         let new = from_electron(old).unwrap();
         assert_eq!((new.english, new.global_site, new.range, new.zoom), (false, true, 0, 140));
         assert_eq!((new.price_key.to_string(), new.toggle_key.to_string()), ("Alt + E".into(), "Alt + F2".into()));
-        assert_eq!(new.leagues["global PoE1"], "Covens");
+        assert_eq!((new.leagues["global PoE1"].as_str(), new.private_league.as_str()), ("Covens (PL123)", "Covens (PL123)"));
+        assert_eq!((new.show_seller, new.restore_clipboard, new.auto_update), (false, true, true));
         let commands: Vec<_> = new.commands.iter().map(|c| (c.text.as_str(), c.key.is_some(), c.send)).collect();
         assert_eq!(commands, [("/hideout", true, true), ("@last ty", false, false), ("/a", false, true)]);
         assert_eq!(new.map_marks, BTreeMap::from([(mark_key("플레이어의 방어도 30% 감폭"), Mark::Warning)]));

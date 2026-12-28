@@ -1,7 +1,6 @@
 //! The slow work: copying, parsing and searching. One thread, so requests never overlap.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -78,7 +77,7 @@ struct Worker {
     ctx: Context,
     client: Client,
     /// The language and the site that `client` and the data belong to.
-    source: (bool, bool),
+    source: (bool, bool, String),
     rates: RateCache,
     data: Option<(Game, GameData, StatData)>,
     /// Exchange tags by item name, fetched when the first stackable item is checked.
@@ -122,9 +121,9 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
         .expect("cannot start the worker thread");
 }
 
-fn source() -> (bool, bool) {
+fn source() -> (bool, bool, String) {
     let settings = settings::current();
-    (settings.english, settings.global())
+    (settings.english, settings.global(), settings.private_league)
 }
 
 fn client() -> Client {
@@ -132,22 +131,10 @@ fn client() -> Client {
     Client::new(settings.host(), settings.lang()).expect("cannot start the trade client")
 }
 
-fn data_dir(game: Game) -> PathBuf {
-    let root = std::env::var_os("UNAWAKENED_DATA").map(PathBuf::from).unwrap_or_else(|| {
-        let exe = std::env::current_exe().unwrap_or_default();
-        exe.parent().unwrap_or(&exe).join("data")
-    });
-    root.join(match game {
-        Game::Poe1 => "poe1",
-        Game::Poe2 => "poe2",
-    })
-    .join(if settings::current().english { "en" } else { "ko" })
-}
-
 /// The current challenge league comes before the permanent ones.
 fn default_league(leagues: &[String]) -> Option<String> {
     let permanent = |id: &str| {
-        id == "Standard" || id == "Hardcore" || id.starts_with("HC ") || id.contains("Ruthless") || id.starts_with("Hardcore ")
+        id == "Standard" || id == "Hardcore" || id.starts_with("HC ") || id.contains("Ruthless") || id.contains("(PL") || id.starts_with("Hardcore ")
     };
     leagues.iter().find(|id| !permanent(id)).or(leagues.first()).cloned()
 }
@@ -265,11 +252,11 @@ impl Worker {
                 ..Default::default()
             };
         });
-        let dir = data_dir(game);
-        match GameData::load(&dir).and_then(|data| Ok((game, data, StatData::load(&dir)?))) {
+        let set = crate::data::set(game, settings::current().english);
+        match GameData::open(&set).and_then(|data| Ok((game, data, StatData::open(&set)?))) {
             Ok(data) => self.data = Some(data),
             Err(error) => {
-                self.update(|view| view.notice = Some(format!("{}: {} ({error})", t("데이터를 읽지 못했습니다", "Cannot read the data"), dir.display())));
+                self.update(|view| view.notice = Some(format!("{}: {error}", t("데이터를 읽지 못했습니다", "Cannot read the data"))));
                 return;
             }
         }
@@ -279,8 +266,11 @@ impl Worker {
     fn load_leagues(&mut self, game: Game) {
         match self.client.leagues(game) {
             Ok(leagues) => {
-                let leagues: Vec<String> = leagues.into_iter().map(|league| league.id).collect();
                 let settings = settings::current();
+                let mut leagues: Vec<String> = leagues.into_iter().map(|league| league.id).collect();
+                if !settings.private_league.is_empty() && !leagues.contains(&settings.private_league) {
+                    leagues.push(settings.private_league.clone());
+                }
                 let last = settings.leagues.get(&settings.league_key(game)).filter(|last| leagues.contains(last));
                 let league = last.cloned().or_else(|| default_league(&leagues));
                 self.update(|view| {
@@ -381,7 +371,7 @@ impl Worker {
             (game, league)
         };
         // Private leagues have no rates, and their names are nobody else's business.
-        if league.contains("(PL") {
+        if league.contains("(PL") || settings::with(|settings| settings.private_league == league) {
             return;
         }
         let key = (game, league.clone());

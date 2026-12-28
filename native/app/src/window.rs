@@ -28,6 +28,7 @@ enum Message {
     Repaint(WindowId, Instant),
     /// Whether closing them goes back to the game.
     OpenSettings(bool),
+    RedrawSettings,
 }
 
 static MESSAGES: OnceLock<EventLoopProxy<Message>> = OnceLock::new();
@@ -36,6 +37,13 @@ static MESSAGES: OnceLock<EventLoopProxy<Message>> = OnceLock::new();
 pub fn open_settings(from_game: bool) {
     if let Some(messages) = MESSAGES.get() {
         let _ = messages.send_event(Message::OpenSettings(from_game));
+    }
+}
+
+/// Shows a change that did not come from the user. Works from every thread.
+pub fn redraw_settings() {
+    if let Some(messages) = MESSAGES.get() {
+        let _ = messages.send_event(Message::RedrawSettings);
     }
 }
 
@@ -173,6 +181,12 @@ impl ApplicationHandler<Message> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, message: Message) {
         let (id, at) = match message {
             Message::Repaint(id, at) => (id, at),
+            Message::RedrawSettings => {
+                if let Some(settings) = &self.settings {
+                    settings.surface.window.request_redraw();
+                }
+                return;
+            }
             Message::OpenSettings(from_game) => {
                 match (&mut self.settings, &self.prices) {
                     (Some(open), _) => {

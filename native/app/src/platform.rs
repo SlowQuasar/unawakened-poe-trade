@@ -134,6 +134,11 @@ pub fn focus_game() {
     }
 }
 
+/// Owns the text we put on the clipboard.
+pub fn control_window() -> HWND {
+    hwnd(&CONTROL).unwrap_or_default()
+}
+
 /// Ends the whole program the way the tray does.
 pub fn quit() {
     post(WM_CLOSE);
@@ -452,8 +457,8 @@ fn run_command(position: usize) {
         ready
     });
     let command = settings::with(|settings| settings.commands.get(position).cloned());
-    if let (true, Some(command), Some(control)) = (ready, command, hwnd(&CONTROL)) {
-        crate::chat::run(&command.text, command.send, command.key.unwrap_or_default().key, control);
+    if let (true, Some(command)) = (ready, command) {
+        crate::chat::run(&command.text, command.send, command.key.unwrap_or_default().key);
     }
 }
 

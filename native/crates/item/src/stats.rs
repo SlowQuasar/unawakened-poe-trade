@@ -1,16 +1,16 @@
-use crate::{ModifierKind, ParsedItem, Rarity};
+use crate::source::{Reader, Text};
+use crate::{DataSet, ModifierKind, ParsedItem, Rarity};
 use core_types::{Better, Game, Roll, StatKind, StatLine};
 use serde_json::Value;
 use std::{
-    fs::File,
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, BufRead, BufReader, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    io::{self, BufRead, Seek, SeekFrom},
+    path::Path,
 };
 
 // Separate arrays avoid four bytes of alignment padding per entry.
 pub struct StatData {
-    path: PathBuf,
+    text: Text,
     hashes: Box<[u64]>,
     offsets: Box<[u32]>,
     max_lines: usize,
@@ -22,11 +22,11 @@ fn hash(s: &str) -> u64 {
     h.finish()
 }
 
-fn stats(row: &Value) -> &[Value] {
+pub(crate) fn stats(row: &Value) -> &[Value] {
     row["stats"].as_array().map_or(std::slice::from_ref(row), Vec::as_slice)
 }
 
-fn matchers(stat: &Value) -> impl Iterator<Item = &Value> {
+pub(crate) fn matchers(stat: &Value) -> impl Iterator<Item = &Value> {
     stat["matchers"].as_array().into_iter().flatten()
 }
 
@@ -36,8 +36,12 @@ fn strings(m: &Value) -> impl Iterator<Item = &str> {
 
 impl StatData {
     pub fn load(dir: &Path) -> io::Result<Self> {
-        let path = dir.join("stats.ndjson");
-        let mut reader = BufReader::new(File::open(&path)?);
+        Self::open(&DataSet::folder(dir))
+    }
+
+    pub fn open(set: &DataSet) -> io::Result<Self> {
+        let text = set.stats.clone();
+        let mut reader = text.open()?;
         let mut index = Vec::new();
         let mut max_lines = 1;
         let mut line = String::new();
@@ -62,7 +66,7 @@ impl StatData {
         index.dedup();
         let (hashes, offsets): (Vec<_>, Vec<_>) = index.into_iter().unzip();
         Ok(Self {
-            path,
+            text,
             hashes: hashes.into_boxed_slice(),
             offsets: offsets.into_boxed_slice(),
             max_lines,
@@ -70,10 +74,10 @@ impl StatData {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.path.capacity() + self.hashes.len() * 12
+        self.hashes.len() * 12
     }
 
-    fn lookup(&self, file: &mut BufReader<File>, item: &ParsedItem, key: &str,
+    fn lookup(&self, file: &mut Reader, item: &ParsedItem, key: &str,
               pattern: &str, roll: Option<Roll>) -> Option<Matched> {
         let h = hash(pattern);
         let start = self.hashes.partition_point(|&x| x < h);
@@ -379,7 +383,7 @@ fn tier(header: &str) -> Option<u32> {
 }
 
 pub fn match_stats(item: &ParsedItem, data: &StatData) -> Vec<StatLine> {
-    let mut reader = File::open(&data.path).ok().map(BufReader::new);
+    let mut reader = data.text.open().ok();
     let mut result: Vec<StatLine> = Vec::new();
     for modifier in &item.modifiers {
         let (kind, key) = kind(modifier.kind);

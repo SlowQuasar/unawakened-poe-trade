@@ -1,9 +1,10 @@
 use serde::Deserialize;
 use std::{
-    fs::File,
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead},
     path::Path,
 };
+
+use crate::DataSet;
 
 /// An alias, because serde would try to borrow a plain `&'static str` from its input.
 type Category = &'static str;
@@ -40,8 +41,12 @@ pub struct GameData {
 
 impl GameData {
     pub fn load(dir: &Path) -> io::Result<Self> {
+        Self::open(&DataSet::folder(dir))
+    }
+
+    pub fn open(set: &DataSet) -> io::Result<Self> {
         let mut records = Vec::<Record>::new();
-        for line in BufReader::new(File::open(dir.join("items.ndjson"))?).lines() {
+        for line in set.items.open()?.lines() {
             let line = line?;
             if !line.trim().is_empty() {
                 records.push(serde_json::from_str(&line)?);
@@ -50,7 +55,7 @@ impl GameData {
         records.retain(|r| !r.name.is_empty() && !r.ref_name.is_empty());
         records.sort_by(|a, b| a.name.cmp(&b.name));
         let mut strings = Vec::new();
-        for line in BufReader::new(File::open(dir.join("client_strings.js"))?).lines() {
+        for line in set.strings.open()?.lines() {
             let line = line?;
             if let Some((key, value)) = line.split_once(':') {
                 let key = key.trim().trim_matches(['\'', '"']);

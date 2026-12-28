@@ -49,23 +49,34 @@ fn script(text: &str, send: bool) -> (String, Vec<(VIRTUAL_KEY, bool)>) {
     (paste.into(), keys)
 }
 
-/// `held` is the key of the hotkey, `owner` the window that owns the clipboard text.
-pub fn run(text: &str, send: bool, held: u16, owner: HWND) {
+/// `held` is the key of the hotkey.
+pub fn run(text: &str, send: bool, held: u16) {
     let (paste, keys) = script(text.trim(), send);
     if paste.is_empty() {
         return;
     }
+    let kept = crate::settings::with(|settings| settings.restore_clipboard).then(clipboard::read_text).flatten();
     // Without our text the paste would send whatever the user copied last.
-    if !write_text(owner, &paste) {
+    if !write_text(crate::platform::control_window(), &paste) {
         eprintln!("the clipboard is busy, so the command was not sent");
         return;
     }
     clipboard::release(held, &[VK_SHIFT, VK_MENU, VK_CONTROL]);
     let inputs: Vec<_> = keys.into_iter().map(|(key, up)| clipboard::key(key, up)).collect();
     clipboard::send(&inputs);
+    if let Some(kept) = kept {
+        std::thread::spawn(move || {
+            // The game must have read our text by then, or it would send this instead.
+            std::thread::sleep(Duration::from_millis(250));
+            // Unless the user copied something in the meantime.
+            if clipboard::read_text().as_deref() == Some(paste.as_str()) {
+                write_text(crate::platform::control_window(), &kept);
+            }
+        });
+    }
 }
 
-fn write_text(owner: HWND, text: &str) -> bool {
+pub fn write_text(owner: HWND, text: &str) -> bool {
     let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
     for _ in 0..5 {
         unsafe {

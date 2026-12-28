@@ -2,9 +2,12 @@
 
 use egui::{Align, Button, Color32, Event, Frame, Id, Key, Layout, Margin, Rect, RichText, Stroke, Ui, UiBuilder, pos2, vec2};
 
+use core_types::Game;
+
 use crate::platform;
 use crate::settings::{self, COMMANDS, Command, Hotkey, Mark, RANGES, Settings, ZOOMS, t};
-use crate::ui::{BAR, ERROR, GOLD, MUTED, PANEL, TEXT, close_button, mark_button, muted};
+use crate::ui::{BAR, BUTTON, ERROR, GOLD, MUTED, PANEL, TEXT, close_button, mark_button, muted};
+use crate::update::{self, REPOSITORY, State, VERSION};
 
 /// Logical pixels before the window size setting.
 pub const SIZE: [f32; 2] = [760.0, 560.0];
@@ -72,6 +75,18 @@ pub struct Screen {
     capturing: Option<Slot>,
     /// Why the last combination was refused.
     refused: Option<&'static str>,
+    maps: MapList,
+}
+
+/// Every modifier a map can have, to mark them before they drop.
+#[derive(Default)]
+struct MapList {
+    poe2: bool,
+    /// Which game `entries` belongs to.
+    loaded: Option<bool>,
+    entries: Vec<String>,
+    search: String,
+    only_marked: bool,
 }
 
 /// egui reports these like any other key, before the key they belong to.
@@ -134,7 +149,7 @@ fn hint(ui: &mut Ui, text: &str) {
 impl Screen {
     pub fn new() -> Self {
         let now = settings::current();
-        Self { page: Page::Hotkeys, before: now.clone(), draft: now, capturing: None, refused: None }
+        Self { page: Page::Hotkeys, before: now.clone(), draft: now, capturing: None, refused: None, maps: MapList::default() }
     }
 
     /// Returns what to do when the window should close.
@@ -161,6 +176,11 @@ impl Screen {
             ui.painter().rect_filled(page, 0.0, PANEL);
             ui.scope_builder(UiBuilder::new().max_rect(menu.shrink(10.0)), |ui| self.menu(ui));
             ui.scope_builder(UiBuilder::new().max_rect(page), |ui| {
+                // Has a long list that scrolls by itself.
+                if self.page == Page::Maps {
+                    Frame::new().inner_margin(Margin::same(18)).show(ui, |ui| self.maps(ui));
+                    return;
+                }
                 egui::ScrollArea::vertical().id_salt(self.page.name()).auto_shrink([false, false]).show(ui, |ui| {
                     Frame::new().inner_margin(Margin::same(18)).show(ui, |ui| {
                         ui.set_max_width(500.0);
@@ -192,11 +212,14 @@ impl Screen {
     fn apply(mut self, settings: &mut Settings) {
         self.draft.leagues = std::mem::take(&mut settings.leagues);
         let mut marks = std::mem::take(&mut settings.map_marks);
-        for (key, old) in &self.before.map_marks {
-            match self.draft.map_marks.get(key) {
-                None => _ = marks.remove(key),
-                Some(new) if new != old => _ = marks.insert(key.clone(), *new),
-                Some(_) => {}
+        // Only what was changed here; the price window may have added others meanwhile.
+        for key in self.before.map_marks.keys().chain(self.draft.map_marks.keys()) {
+            let new = self.draft.map_marks.get(key);
+            if new != self.before.map_marks.get(key) {
+                match new {
+                    Some(mark) => _ = marks.insert(key.clone(), *mark),
+                    None => _ = marks.remove(key),
+                }
             }
         }
         self.draft.map_marks = marks;
@@ -246,25 +269,27 @@ impl Screen {
                         self.draft.range = 0;
                     }
                 });
+                hint(ui, t("아이템보다 이만큼 낮은 매물까지 찾습니다.", "Also finds listings this much worse than the item."));
+                ui.add_space(14.0);
+                field(ui, t("비공개 리그", "Private league"), |ui| {
+                    let name = egui::TextEdit::singleline(&mut self.draft.private_league)
+                        .hint_text("My League (PL12345)")
+                        .char_limit(100)
+                        .align(egui::Align2::LEFT_CENTER);
+                    ui.add_sized([300.0, 28.0], name);
+                });
                 hint(
                     ui,
                     t(
-                        "아이템보다 이만큼 낮은 매물까지 찾습니다. 리그는 가격 창 위쪽에서 고릅니다.",
-                        "Also finds listings this much worse than the item. The league is chosen at the top of the price window.",
+                        "저장하면 가격 창 위쪽의 리그 목록에 나옵니다. 괄호 안의 번호까지 똑같이 적어야 합니다.",
+                        "After saving, it is in the league list at the top of the price window. Include the number in brackets.",
                     ),
                 );
+                ui.add_space(14.0);
+                ui.checkbox(&mut self.draft.show_seller, t("판매자 표시", "Show the seller"));
             }
-            Page::Maps => self.maps(ui),
-            Page::About => {
-                ui.label(RichText::new("Unawakened PoE Trade").font(crate::font::bold(18.0)));
-                ui.label(muted(format!("{} {}", t("버전", "Version"), env!("CARGO_PKG_VERSION"))));
-                ui.add_space(8.0);
-                ui.label(muted(t(
-                    "Awakened PoE Trade를 바탕으로 만든 독립 프로젝트입니다. (MIT 라이선스)",
-                    "An independent project based on Awakened PoE Trade. (MIT license)",
-                )));
-                ui.label(muted(t("신성한 오브 시세: poe.ninja", "Divine orb rates: poe.ninja")));
-            }
+            Page::Maps => {}
+            Page::About => self.about(ui),
         }
     }
 
@@ -287,42 +312,132 @@ impl Screen {
             }
         });
         field(ui, t("화면 크기", "Window size"), |ui| stepper(ui, &mut draft.zoom, 10, ZOOMS));
+        ui.checkbox(&mut draft.restore_clipboard, t("클립보드 복원", "Restore the clipboard"));
+        hint(ui, t("가격 확인이나 채팅 명령을 쓴 뒤 원래 복사해 둔 글을 되돌립니다.", "Puts back the text you had copied before a price check or a chat command."));
     }
 
     fn maps(&mut self, ui: &mut Ui) {
-        if self.draft.map_marks.is_empty() {
-            ui.label(muted(t("아직 표시한 지도 옵션이 없습니다.", "No map modifiers are marked yet.")));
-        }
-        let mut changed: Option<(String, Option<Mark>)> = None;
-        for (key, mark) in &self.draft.map_marks {
-            ui.horizontal(|ui| {
-                if mark_button(ui, Some(*mark)) {
-                    // Going past the last mark starts again; only the cross removes the line.
-                    changed = Some((key.clone(), Mark::next(Some(*mark)).or(Some(Mark::Danger))));
+        let list = &mut self.maps;
+        ui.horizontal(|ui| {
+            for (poe2, name) in [(false, "PoE1"), (true, "PoE2")] {
+                if choice(ui, list.poe2 == poe2, name) {
+                    list.poe2 = poe2;
                 }
-                let width = ui.available_width() - 34.0;
-                ui.allocate_ui(vec2(width, 26.0), |ui| {
-                    ui.set_min_width(width);
-                    ui.add(egui::Label::new(key).wrap());
-                });
-                if close_button(ui) {
-                    changed = Some((key.clone(), None));
-                }
+            }
+            let field = egui::TextEdit::singleline(&mut list.search).hint_text(t("검색…", "Search…")).align(egui::Align2::LEFT_CENTER);
+            ui.add_sized([210.0, 28.0], field);
+            if choice(ui, list.only_marked, t("표시한 것만", "Only marked")) {
+                list.only_marked = true;
+            } else if list.only_marked && choice(ui, false, t("전체 보기", "Show all")) {
+                list.only_marked = false;
+            }
+        });
+        if list.loaded != Some(list.poe2) {
+            list.loaded = Some(list.poe2);
+            let game = if list.poe2 { Game::Poe2 } else { Game::Poe1 };
+            list.entries = crate::data::set(game, self.before.english).map_modifiers().unwrap_or_else(|error| {
+                eprintln!("no map modifiers: {error}");
+                Vec::new()
             });
         }
+        let query = list.search.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let marks = &self.draft.map_marks;
+        // Marks from older data or the other game would be impossible to remove otherwise.
+        let mut shown: Vec<(&str, String)> = if list.only_marked {
+            marks.keys().map(|key| (key.as_str(), key.clone())).collect()
+        } else {
+            list.entries.iter().map(|text| (text.as_str(), settings::mark_key(text))).collect()
+        };
+        shown.retain(|(text, _)| {
+            let text = text.to_lowercase();
+            words.iter().all(|word| text.contains(word))
+        });
+        ui.add_space(4.0);
+        hint(ui, &format!("{}: {}", t("검색된 옵션", "Modifiers found"), shown.len()));
+        let mut changed = None;
+        egui::ScrollArea::vertical().id_salt("modifiers").auto_shrink([false, false]).show_rows(ui, 24.0, shown.len(), |ui, rows| {
+            for (text, key) in &shown[rows] {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(24.0);
+                    let mark = marks.get(key).copied();
+                    if mark_button(ui, mark) {
+                        changed = Some((key.clone(), Mark::next(mark)));
+                    }
+                    // One line each, so that long lists stay fast; the rest is shown on hover.
+                    ui.add(egui::Label::new(text.replace('\n', " ")).truncate());
+                });
+            }
+        });
         match changed {
             Some((key, Some(mark))) => _ = self.draft.map_marks.insert(key, mark),
             Some((key, None)) => _ = self.draft.map_marks.remove(&key),
             None => {}
         }
-        ui.add_space(8.0);
-        hint(
-            ui,
-            t(
-                "지도에서 가격 확인을 하면 옵션마다 표시 버튼이 나옵니다. 거기서 고른 옵션이 여기에 모입니다.",
-                "Check the price of a map to mark its modifiers. They are collected here.",
-            ),
-        );
+    }
+
+    fn about(&mut self, ui: &mut Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(10.0);
+            ui.label(RichText::new("Unawakened PoE Trade").font(crate::font::bold(18.0)));
+            ui.label(muted(t("아직 덜 깼습니다. 그래도 시세는 봅니다.", "Not quite awake. Still checks prices.")).italics());
+            ui.label(format!("{} {VERSION}", t("버전", "Version")));
+            let link = |ui: &mut Ui, text: &str, page: &str| {
+                if ui.add(Button::new(RichText::new(text).underline()).fill(PANEL).stroke(Stroke::NONE)).clicked() {
+                    platform::open_page(&format!("{REPOSITORY}/{page}"));
+                }
+            };
+            link(ui, t("릴리즈 노트", "Release notes"), "releases");
+            link(ui, t("버그 신고", "Report a bug"), "issues");
+            ui.add_space(8.0);
+            Frame::new().stroke(Stroke::new(1.0, BUTTON)).corner_radius(4).inner_margin(12).show(ui, |ui| {
+                ui.set_width(300.0);
+                self.updates(ui);
+            });
+            ui.add_space(16.0);
+            hint(ui, t("신성한 오브 시세: poe.ninja", "Divine orb rates: poe.ninja"));
+            hint(ui, t("Awakened PoE Trade를 바탕으로 만든 독립 프로젝트입니다. MIT 라이선스.", "An independent project based on Awakened PoE Trade. MIT license."));
+            hint(ui, t("비공식 도구입니다. Grinding Gear Games, 카카오게임즈와 관련이 없습니다.", "Unofficial. Not affiliated with Grinding Gear Games or Kakao Games."));
+        });
+    }
+
+    fn updates(&mut self, ui: &mut Ui) {
+        let check = |ui: &mut Ui| {
+            if ui.button(t("지금 확인", "Check now")).clicked() {
+                update::check();
+            }
+        };
+        match update::state() {
+            State::Unknown => {
+                ui.label(t("아직 업데이트를 확인하지 않았습니다.", "Updates have not been checked yet."));
+                check(ui);
+            }
+            State::Checking => _ = ui.label(t("업데이트 확인 중…", "Checking for updates…")),
+            State::Latest(at) => {
+                ui.label(t("최신 버전을 사용 중입니다.", "This is the latest version."));
+                let minutes = at.elapsed().map_or(0, |time| time.as_secs() / 60);
+                hint(ui, &match (minutes, t("ko", "en")) {
+                    (0, _) => t("방금 확인함", "Checked just now").to_owned(),
+                    (_, "en") => format!("Checked {minutes} min ago"),
+                    _ => format!("{minutes}분 전에 확인함"),
+                });
+                check(ui);
+            }
+            State::Downloading(version) => _ = ui.label(format!("{version} {}", t("내려받는 중…", "is downloading…"))),
+            State::Ready(version) => {
+                ui.label(format!("{version} {}", t("설치 완료", "is installed")));
+                hint(ui, t("다음에 켤 때 적용됩니다.", "It is used from the next start."));
+                if ui.add(gold(t("지금 다시 시작", "Restart now"))).clicked() {
+                    update::restart();
+                }
+            }
+            State::Failed(error) => {
+                ui.colored_label(ERROR, t("업데이트하지 못했습니다.", "The update failed."));
+                hint(ui, &error);
+                check(ui);
+            }
+        }
+        ui.checkbox(&mut self.draft.auto_update, t("자동으로 업데이트", "Update automatically"));
     }
 
     fn commands(&mut self, ui: &mut Ui) {
@@ -501,6 +616,7 @@ mod tests {
         screen.draft.map_marks = screen.before.map_marks.clone();
         screen.draft.map_marks.remove("a");
         screen.draft.map_marks.insert("b".into(), Mark::Warning);
+        screen.draft.map_marks.insert("listed".into(), Mark::Danger);
         screen.draft.range = 25;
         screen.draft.commands.push(Command::default());
 
@@ -509,7 +625,7 @@ mod tests {
         settings.leagues.insert("kakao PoE1".into(), "Covens".into());
         screen.apply(&mut settings);
         let kept: Vec<_> = settings.map_marks.iter().map(|(key, mark)| (key.as_str(), *mark)).collect();
-        assert_eq!(kept, [("b", Mark::Warning), ("c", Mark::Good), ("new", Mark::Good)]);
+        assert_eq!(kept, [("b", Mark::Warning), ("c", Mark::Good), ("listed", Mark::Danger), ("new", Mark::Good)]);
         assert_eq!((settings.range, settings.commands.len(), settings.leagues.len()), (25, 2, 1));
     }
 
@@ -517,6 +633,7 @@ mod tests {
     fn every_page_draws_and_settles() {
         for page in MENU_GROUPS.concat() {
             let ctx = egui::Context::default();
+            crate::ui::install_style(&ctx);
             let mut screen = Screen { page, ..Screen::new() };
             for _ in 0..3 {
                 let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), SIZE.into()));
@@ -525,6 +642,7 @@ mod tests {
                 output.textures_delta.clear();
             }
             assert!(!ctx.has_requested_repaint(), "{page:?}");
+            assert!(page != Page::Maps || screen.maps.entries.len() > 50 || std::env::var_os("UNAWAKENED_DATA").is_none());
         }
     }
 
@@ -533,7 +651,8 @@ mod tests {
     fn snapshot() {
         for page in MENU_GROUPS.concat() {
             let mut screen = Screen { page, ..Screen::new() };
-            let marks = [("지역에 고유 보스 #마리 등장", Mark::Danger), ("고유 보스가 주는 피해 #% 증가", Mark::Warning)];
+            screen.maps.poe2 = true;
+            let marks = [("몬스터의 원소 저항 #%", Mark::Danger), ("고유 보스가 주는 피해 #% 증가", Mark::Warning)];
             screen.draft.map_marks = marks.map(|(key, mark)| (key.to_string(), mark)).into();
             let mut styled = false;
             let mut draw = |ui: &mut Ui| {

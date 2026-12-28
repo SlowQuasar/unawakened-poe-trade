@@ -85,6 +85,11 @@ impl Property {
         }
     }
 
+    /// Shown as a small button above the modifiers; the others are rows of their own.
+    pub fn is_basic(self) -> bool {
+        matches!(self, Self::ItemLevel | Self::Quality | Self::GemLevel | Self::MapTier)
+    }
+
     /// The trade site's name of a weapon or defence total.
     fn equipment_key(self) -> Option<&'static str> {
         Some(match self {
@@ -107,8 +112,6 @@ pub struct PropertyRow {
     pub property: Property,
     pub value: f64,
     pub enabled: bool,
-    /// Shown with the main numbers instead of the folded ones.
-    pub main: bool,
     pub min: Option<f64>,
     pub max: Option<f64>,
 }
@@ -360,7 +363,6 @@ fn equipment_rows(item: &ParsedItem, tick: bool, range: f64) -> Vec<PropertyRow>
             property,
             value,
             enabled: tick && enabled,
-            main: true,
             min: Some(round(value * (1.0 - range / 100.0), fractional, false)),
             max: None,
         });
@@ -491,7 +493,6 @@ impl Filters {
                 property,
                 value: value.into(),
                 enabled,
-                main: enabled || kind == Kind::Gem || property == Property::MapTier,
                 min: Some(min.into()),
                 max: (property == Property::MapTier).then(|| min.into()),
             })
@@ -527,19 +528,6 @@ impl Filters {
             identified: (unique && item.unidentified).then_some(false),
             map: kind == Kind::Map,
         }
-    }
-
-    /// Names of the folded conditions that are in use.
-    pub fn other_conditions(&self) -> Vec<&'static str> {
-        let mut active = Vec::new();
-        if self.base_optional() && self.base_enabled {
-            active.push(t("같은 베이스", "same base"));
-        }
-        active.extend(self.properties.iter().filter(|row| !row.main && row.enabled).map(|row| row.property.label()));
-        if let Some(corrupted) = self.corrupted.as_ref().filter(|corrupted| corrupted.enabled) {
-            active.push(if corrupted.value { t("타락만", "corrupted") } else { t("타락 제외", "not corrupted") });
-        }
-        active
     }
 
     /// The base can only be left out when there is a category to search instead.

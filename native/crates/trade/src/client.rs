@@ -305,6 +305,27 @@ pub struct Client {
     limits: &'static Limits,
     cache: Mutex<VecDeque<Entry>>,
 }
+/// Gets a file from another site, following its redirects. Never over plain HTTP.
+pub fn download(url: &str, limit: u64) -> Result<Vec<u8>, Error> {
+    let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(300)))
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .http_status_as_error(false)
+        .https_only(true)
+        .max_redirects(5)
+        .user_agent("unawakened-poe-trade")
+        .tls_config(tls)
+        .build()
+        .into();
+    let mut response = agent.get(url).call().map_err(|error| Error::Network(error.to_string()))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        return Err(Error::Http { status: status.as_u16(), message: status.to_string() });
+    }
+    response.body_mut().with_config().limit(limit).read_to_vec().map_err(|error| Error::Network(error.to_string()))
+}
+
 pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
     let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
     ureq::Agent::config_builder()

@@ -13,6 +13,15 @@ const POLL: Duration = Duration::from_millis(8);
 
 /// Sends Ctrl+C to the game. Both games copy the detailed text since 3.29.
 pub fn copy_item() -> Option<String> {
+    let kept = crate::settings::with(|settings| settings.restore_clipboard).then(read_text).flatten();
+    let copied = copy();
+    if let (Some(_), Some(kept)) = (&copied, kept) {
+        crate::chat::write_text(crate::platform::control_window(), &kept);
+    }
+    copied
+}
+
+fn copy() -> Option<String> {
     let before = unsafe { GetClipboardSequenceNumber() };
     let ctrl_held = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
 
@@ -81,7 +90,7 @@ pub fn send(inputs: &[INPUT]) {
     }
 }
 
-fn read_text() -> Option<String> {
+pub fn read_text() -> Option<String> {
     unsafe {
         OpenClipboard(None).ok()?;
         let text = (|| {

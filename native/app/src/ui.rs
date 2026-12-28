@@ -2,32 +2,35 @@ use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui::{self, Align, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
+use core_types::StatKind;
 use item::{ParsedItem, Rarity};
 use trade::{Listing, Offer};
 
-use crate::filters::{Filters, PropertyRow, StatRow};
+use crate::filters::{Filters, Property, PropertyRow, StatRow};
 use crate::font::bold;
 use crate::platform;
 use crate::settings::{self, Mark, mark_key, t};
 use crate::worker::{Job, Rates, Search, Shared, View};
 
-pub const PANEL: Color32 = Color32::from_rgb(23, 22, 20);
-pub const BAR: Color32 = Color32::from_rgb(33, 31, 27);
-const RESULTS: Color32 = Color32::from_rgb(29, 27, 24);
-const INPUT: Color32 = Color32::from_rgb(14, 13, 12);
-const LINE: Color32 = Color32::from_rgb(53, 49, 42);
-const BORDER: Color32 = Color32::from_rgb(74, 67, 56);
-pub const TEXT: Color32 = Color32::from_rgb(243, 238, 229);
-pub const MUTED: Color32 = Color32::from_rgb(160, 151, 135);
-const FAINT: Color32 = Color32::from_rgb(106, 97, 82);
-pub const GOLD: Color32 = Color32::from_rgb(201, 164, 92);
+// The colours of the Electron version.
+pub const PANEL: Color32 = Color32::from_rgb(45, 55, 72);
+pub const BAR: Color32 = Color32::from_rgb(26, 32, 44);
+const INPUT: Color32 = BAR;
+pub const BUTTON: Color32 = Color32::from_rgb(74, 85, 104);
+const LINE: Color32 = BUTTON;
+const STRIPE: Color32 = Color32::from_rgb(55, 65, 83);
+const BORDER: Color32 = BAR;
+pub const TEXT: Color32 = Color32::from_rgb(237, 242, 247);
+pub const MUTED: Color32 = Color32::from_rgb(160, 174, 192);
+const FAINT: Color32 = Color32::from_rgb(113, 128, 150);
+/// Marks what is chosen.
+pub const GOLD: Color32 = Color32::from_rgb(203, 213, 224);
 pub const ERROR: Color32 = Color32::from_rgb(240, 130, 115);
 const INSTANT: Color32 = Color32::from_rgb(127, 196, 138);
+const CORRUPTED: Color32 = Color32::from_rgb(245, 101, 101);
 const UNIQUE: Color32 = Color32::from_rgb(224, 138, 78);
 const SIDE: i8 = 14;
-const FOOTER: f32 = 32.0;
-const NUMBER_WIDTH: f32 = 52.0;
-const BADGE_WIDTH: f32 = 24.0;
+const NUMBER_WIDTH: f32 = 48.0;
 const MARK_WIDTH: f32 = 44.0;
 const WARNING: Color32 = Color32::from_rgb(232, 184, 74);
 
@@ -48,6 +51,8 @@ struct Fields {
     /// slides under a resting pointer must not take the wheel.
     scrolled_at: Option<Pos2>,
     submit: bool,
+    /// The modifiers are folded away.
+    collapsed: bool,
 }
 
 impl Fields {
@@ -151,23 +156,25 @@ pub fn install_style(ctx: &egui::Context) {
         visuals.extreme_bg_color = INPUT;
         visuals.window_fill = BAR;
         visuals.window_stroke = Stroke::new(1.0, BORDER);
-        visuals.selection.bg_fill = Color32::from_rgb(92, 74, 40);
+        visuals.selection.bg_fill = Color32::from_rgb(43, 108, 176);
         visuals.selection.stroke = Stroke::new(1.0, GOLD);
         let widgets = &mut visuals.widgets;
         for (state, fill, edge) in [
             (&mut widgets.noninteractive, PANEL, LINE),
-            (&mut widgets.inactive, BAR, LINE),
-            (&mut widgets.hovered, Color32::from_rgb(45, 42, 36), FAINT),
-            (&mut widgets.active, Color32::from_rgb(58, 53, 44), GOLD),
-            (&mut widgets.open, Color32::from_rgb(45, 42, 36), FAINT),
+            (&mut widgets.inactive, BUTTON, BUTTON),
+            (&mut widgets.hovered, STRIPE, FAINT),
+            (&mut widgets.active, STRIPE, GOLD),
+            (&mut widgets.open, STRIPE, FAINT),
         ] {
             state.bg_fill = fill;
             state.weak_bg_fill = fill;
             state.bg_stroke = Stroke::new(1.0, edge);
             state.fg_stroke = Stroke::new(1.0, MUTED);
-            state.corner_radius = CornerRadius::same(2);
+            state.corner_radius = CornerRadius::same(4);
             state.expansion = 0.0;
         }
+        // Empty check boxes are dark, unlike buttons.
+        visuals.widgets.inactive.bg_fill = BAR;
     });
 }
 
@@ -183,19 +190,6 @@ fn cell(ui: &mut Ui, width: f32, layout: Layout, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// A block across the whole window, with a line above it.
-pub fn section<R>(ui: &mut Ui, fill: Color32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let frame = Frame::new().fill(fill).inner_margin(Margin::symmetric(SIDE, 7));
-    let shown = frame.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 4.0;
-        add(ui)
-    });
-    let rect = shown.response.rect;
-    ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, LINE));
-    shown.inner
-}
-
 pub fn title(ui: &mut Ui, text: &str) {
     ui.label(muted(text).small());
 }
@@ -209,59 +203,170 @@ pub fn close_button(ui: &mut Ui) -> bool {
     response.clicked()
 }
 
-fn header(ui: &mut Ui, view: &View, picked: &mut Option<String>) {
-    let frame = Frame::new().fill(BAR).inner_margin(Margin { left: SIDE, right: 8, top: 5, bottom: 5 });
-    frame.show(ui, |ui| {
+/// What a divine orb is worth, with smaller parts of it on hover.
+fn rate(ui: &mut Ui, rates: &Rates, icons: &[TextureHandle; 3]) {
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        coin(ui, "divine", 18.0, icons);
+        for (currency, value) in &rates.values {
+            ui.label(muted(short(*value)).small());
+            coin(ui, currency, 15.0, icons);
+        }
+    });
+    row.response.on_hover_ui(|ui| {
+        for tenth in 1..=10 {
+            ui.horizontal(|ui| {
+                ui.label(format!("{}", f64::from(tenth) / 10.0));
+                coin(ui, "divine", 16.0, icons);
+                for (currency, value) in &rates.values {
+                    ui.label(format!("= {}", short(value * f64::from(tenth) / 10.0)));
+                    coin(ui, currency, 16.0, icons);
+                }
+            });
+        }
+    });
+}
+
+/// Rate at the left, league in the middle, buttons at the right.
+fn header(ui: &mut Ui, view: &View, icons: &[TextureHandle; 3], picked: &mut Option<String>) {
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    ui.painter().rect_filled(bar, 0.0, BAR);
+    let part = |left: f32, right: f32| Rect::from_min_max(pos2(left, bar.top()), pos2(right, bar.bottom()));
+    let middle = part(bar.left() + 128.0, bar.right() - 92.0);
+    let scope = |rect: Rect, layout| egui::UiBuilder::new().max_rect(rect).layout(layout);
+
+    if let Some(rates) = view.rates.as_ref().filter(|rates| Some(&rates.league) == view.league.as_ref()) {
+        let left = Layout::left_to_right(Align::Center);
+        ui.scope_builder(scope(part(bar.left() + 8.0, middle.left()), left), |ui| rate(ui, rates, icons));
+    }
+    ui.scope_builder(scope(middle, Layout::top_down(Align::Center)), |ui| {
+        ui.add_space(4.0);
+        let game = view.game.map_or(t("게임 대기 중", "Waiting for the game"), |game| game.label());
+        let Some(league) = &view.league else {
+            ui.label(muted(game));
+            return;
+        };
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = BAR;
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+        let shown = muted(format!("{game} · {league}"));
+        egui::ComboBox::from_id_salt("league").width(middle.width() - 12.0).selected_text(shown).truncate().show_ui(ui, |ui| {
+            for id in &view.leagues {
+                if ui.selectable_label(id == league, id).clicked() && id != league {
+                    *picked = Some(id.clone());
+                }
+            }
+        });
+    });
+    let right = Layout::right_to_left(Align::Center);
+    ui.scope_builder(scope(part(middle.right(), bar.right() - 4.0), right), |ui| {
+        if close_button(ui) {
+            platform::hide_overlay();
+        }
+        let text = muted(t("설정", "Settings"));
+        if ui.add(egui::Button::new(text).fill(BAR).stroke(Stroke::NONE)).clicked() {
+            crate::window::open_settings(true);
+        }
+    });
+}
+
+/// What is searched for, and whether corrupted items count.
+fn name_bar(ui: &mut Ui, item: &ParsedItem, filters: &mut Filters) {
+    let color = match item.rarity {
+        Some(Rarity::Unique) => UNIQUE,
+        Some(Rarity::Gem) => Color32::from_rgb(79, 209, 197),
+        _ => TEXT,
+    };
+    let unique = item.rarity == Some(Rarity::Unique);
+    let exact = filters.base_enabled || !filters.base_optional();
+    let label = match exact {
+        _ if unique => &item.name,
+        true => &item.base_type,
+        // Every base of this kind.
+        false => &item.item_class,
+    };
+    Frame::new().fill(BAR).corner_radius(4).inner_margin(Margin::symmetric(4, 3)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(view.game.map_or(t("게임 대기 중", "Waiting for the game"), |game| game.label())).font(bold(14.0)));
-            if let Some(league) = &view.league {
-                let shown = muted(league);
-                egui::ComboBox::from_id_salt("league").width(180.0).selected_text(shown).show_ui(ui, |ui| {
-                    for id in &view.leagues {
-                        if ui.selectable_label(id == league, id).clicked() && id != league {
-                            *picked = Some(id.clone());
-                        }
-                    }
-                });
+            let edge = if exact { MUTED } else { BAR };
+            let text = RichText::new(label).font(bold(15.0)).color(color);
+            let button = egui::Button::new(text).fill(BAR).stroke(Stroke::new(1.0, edge)).truncate();
+            let width = ui.available_width() - 120.0;
+            let clicked = ui
+                .scope(|ui| {
+                    ui.set_max_width(width);
+                    ui.add(button).clicked()
+                })
+                .inner;
+            if clicked && filters.base_optional() {
+                filters.base_enabled = !filters.base_enabled;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if close_button(ui) {
-                    platform::hide_overlay();
-                }
-                if ui.button(muted(t("설정", "Settings"))).clicked() {
-                    crate::window::open_settings(true);
+                if let Some(corrupted) = &mut filters.corrupted {
+                    let (text, color) = match (corrupted.enabled, corrupted.value) {
+                        (true, true) => (t("타락", "Corrupted"), CORRUPTED),
+                        (true, false) => (t("타락되지 않은", "Not corrupted"), FAINT),
+                        (false, _) => (t("타락 무관", "Corrupted or not"), FAINT),
+                    };
+                    let button = egui::Button::new(RichText::new(text).color(color)).fill(BAR).stroke(Stroke::NONE);
+                    if ui.add(button).clicked() {
+                        corrupted.enabled = !corrupted.enabled;
+                    }
                 }
             });
         });
     });
 }
 
-fn item_block(ui: &mut Ui, item: &ParsedItem) {
-    let color = match item.rarity {
-        Some(Rarity::Unique) => UNIQUE,
-        Some(Rarity::Rare) => Color32::from_rgb(241, 226, 122),
-        Some(Rarity::Magic) => Color32::from_rgb(150, 168, 250),
-        Some(Rarity::Gem) => Color32::from_rgb(76, 190, 182),
-        _ => TEXT,
-    };
-    ui.label(RichText::new(&item.name).font(bold(19.0)).color(color));
-    let mut facts = Vec::new();
-    if item.base_type != item.name {
-        facts.push(item.base_type.clone());
+/// A small button for a basic property; its number can be edited in place.
+fn chip(ui: &mut Ui, fields: &mut Fields, id: Id, row: &mut PropertyRow) {
+    let edge = if row.enabled { MUTED } else { BAR };
+    Frame::new().fill(BAR).corner_radius(4).stroke(Stroke::new(1.0, edge)).inner_margin(Margin { left: 8, right: 2, top: 0, bottom: 0 }).show(
+        ui,
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.set_min_height(24.0);
+            let color = if row.enabled { TEXT } else { MUTED };
+            let text = egui::Button::new(RichText::new(row.property.label()).color(color)).frame(false).min_size(vec2(0.0, 24.0));
+            if ui.add(text).clicked() {
+                row.enabled = !row.enabled;
+            }
+            let mut changed = fields.number(ui, id.with("min"), t("최소", "min"), &mut row.min, row.value);
+            if row.property == Property::MapTier {
+                ui.label(muted("-"));
+                changed |= fields.number(ui, id.with("max"), t("최대", "max"), &mut row.max, row.value);
+            }
+            row.enabled |= changed;
+        },
+    );
+}
+
+fn chips(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
+    if filters.properties.is_empty() && filters.totals.is_empty() && filters.stats.is_empty() {
+        return;
     }
-    let numbers = [
-        (t("아이템 레벨", "Item level"), item.item_level),
-        (t("젬 레벨", "Gem level"), item.gem_level),
-        (t("지도 등급", "Map tier"), item.map_tier),
-        (t("퀄리티", "Quality"), item.quality),
-        (t("개수", "Count"), item.stack_size.map(|(count, _)| count)),
-    ];
-    facts.extend(numbers.into_iter().filter_map(|(name, value)| Some(format!("{name} {}", value?))));
-    let flags = [(t("타락", "Corrupted"), item.corrupted), (t("미확인", "Unidentified"), item.unidentified), (t("복제", "Mirrored"), item.mirrored)];
-    facts.extend(flags.into_iter().filter(|(_, set)| *set).map(|(name, _)| name.to_string()));
-    if !facts.is_empty() {
-        ui.label(muted(facts.join(" · ")));
-    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (index, row) in filters.properties.iter_mut().enumerate().filter(|(_, row)| row.property.is_basic()) {
+            chip(ui, fields, Id::unique(("property", index)), row);
+        }
+        let own = filters.properties.iter().filter(|row| !row.property.is_basic()).map(|row| row.enabled);
+        let rows: Vec<bool> = own.chain(filters.totals.iter().chain(&filters.stats).map(|row| row.enabled)).collect();
+        if rows.is_empty() {
+            return;
+        }
+        let selected = rows.iter().filter(|enabled| **enabled).count();
+        let text = match (selected, t("ko", "en")) {
+            (0, _) => t("옵션 미선택", "No modifiers chosen").to_owned(),
+            (_, "en") => format!("{selected} of {} modifiers", rows.len()),
+            _ => format!("옵션 {}개 중 {selected}개 선택", rows.len()),
+        };
+        let edge = if selected > 0 { MUTED } else { BAR };
+        let arrow = if fields.collapsed { "▼" } else { "▲" };
+        let button = egui::Button::new(format!("{text}  {arrow}")).fill(BAR).stroke(Stroke::new(1.0, edge));
+        if ui.add(button.min_size(vec2(0.0, 24.0))).clicked() {
+            fields.collapsed = !fields.collapsed;
+        }
+    });
 }
 
 /// A checkbox whose whole label can be clicked. Ticked rows stand out.
@@ -300,7 +405,7 @@ fn check(ui: &mut Ui, enabled: &mut bool, usable: bool, text: String, tint: Opti
 fn property_row(ui: &mut Ui, fields: &mut Fields, index: usize, row: &mut PropertyRow) {
     let numbers = Some((&mut row.min, &mut row.max, row.value));
     let id = Id::unique(("property", index));
-    filter_row(ui, fields, id, row.property.text(row.value), Badge::Tier(None), &mut row.enabled, true, numbers);
+    filter_row(ui, fields, id, row.property.text(row.value), None, &mut row.enabled, true, numbers, |_| {});
 }
 
 fn mark_style(mark: Mark) -> (Color32, &'static str) {
@@ -327,7 +432,7 @@ fn map_summary(ui: &mut Ui, filters: &Filters) {
         filters.stats.iter().filter_map(|row| settings.map_marks.get(&mark_key(&row.line.text)).copied()).collect()
     });
     if marks.is_empty() {
-        let hint = t("표시한 옵션 없음 · 옵션 옆 버튼으로 위험을 표시하세요", "No marked modifiers · mark them with the buttons below");
+        let hint = t("표시한 옵션 없음 · 옵션 옆 버튼이나 설정에서 위험을 표시하세요", "No marked modifiers · mark them with the buttons below");
         ui.label(muted(hint).small());
         return;
     }
@@ -344,122 +449,120 @@ fn map_summary(ui: &mut Ui, filters: &Filters) {
 }
 
 /// Returns the English name of the unique that was clicked.
-fn unique_picker(ui: &mut Ui, candidates: &[(String, String)]) -> Option<String> {
+fn unique_picker(ui: &mut Ui, item: &ParsedItem, candidates: &[(String, String)]) -> Option<String> {
     let mut picked = None;
-    section(ui, PANEL, |ui| {
-        title(ui, t("미확인 고유 아이템입니다. 어떤 아이템인가요?", "Unidentified unique. Which one is it?"));
-        egui::ScrollArea::vertical().id_salt("uniques").auto_shrink([false, true]).show(ui, |ui| {
-            for (name, ref_name) in candidates {
-                let text = RichText::new(name).color(UNIQUE);
-                if ui.add_sized([ui.available_width() - 8.0, 32.0], egui::Button::new(text)).clicked() {
-                    picked = Some(ref_name.clone());
-                }
-            }
+    Frame::new().fill(BAR).corner_radius(4).inner_margin(8).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(match t("ko", "en") {
+            "en" => format!("Unidentified {}. Which one is it?", item.base_type),
+            _ => format!("미확인 {}입니다. 어떤 아이템인가요?", item.base_type),
         });
     });
+    egui::ScrollArea::vertical().id_salt("uniques").auto_shrink([false, true]).show(ui, |ui| {
+        for pair in candidates.chunks(2) {
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 14.0) / 2.0;
+                for (name, ref_name) in pair {
+                    if ui.add_sized([width, 40.0], egui::Button::new(name)).clicked() {
+                        picked = Some(ref_name.clone());
+                    }
+                }
+            });
+        }
+    });
     picked
+}
+
+/// Where a modifier comes from, as a small label.
+fn tag(ui: &mut Ui, kind: StatKind) {
+    let plain = Color32::TRANSPARENT;
+    let (text, fill, color) = match kind {
+        StatKind::Pseudo => (t("유사 속성", "pseudo"), BUTTON, TEXT),
+        StatKind::Explicit => (t("부여된 속성", "explicit"), plain, FAINT),
+        StatKind::Implicit => (t("고정 속성", "implicit"), plain, FAINT),
+        StatKind::Fractured => (t("분열된", "fractured"), Color32::from_rgb(251, 211, 141), Color32::BLACK),
+        StatKind::Enchant => (t("인챈트", "enchant"), Color32::from_rgb(195, 218, 254), Color32::BLACK),
+        StatKind::Crafted => (t("제작된", "crafted"), Color32::from_rgb(49, 130, 206), Color32::WHITE),
+        StatKind::Desecrated => (t("훼손된", "desecrated"), Color32::from_rgb(47, 133, 90), Color32::WHITE),
+        StatKind::Rune => (t("룬", "rune"), Color32::from_rgb(44, 122, 123), Color32::WHITE),
+        StatKind::Skill => (t("스킬", "skill"), plain, FAINT),
+    };
+    let side = if fill == plain { 0 } else { 4 };
+    Frame::new().fill(fill).corner_radius(3).inner_margin(Margin::symmetric(side, 0)).show(ui, |ui| {
+        ui.label(RichText::new(text).small().color(color));
+    });
 }
 
 fn stat_row(ui: &mut Ui, fields: &mut Fields, id: Id, row: &mut StatRow, map: bool) {
     let searchable = row.searchable();
     let numbers = row.value().filter(|_| searchable).map(|value| (&mut row.min, &mut row.max, value));
-    let badge = if map { Badge::Mark(mark_key(&row.line.text)) } else { Badge::Tier(row.line.tier) };
-    filter_row(ui, fields, id, row.line.text.clone(), badge, &mut row.enabled, searchable, numbers);
-}
-
-fn filter_rows(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
-    if !filters.totals.is_empty() || filters.properties.iter().any(|row| row.main) {
-        section(ui, PANEL, |ui| {
-            title(ui, t("핵심 수치", "Main numbers"));
-            for (index, row) in filters.properties.iter_mut().enumerate().filter(|(_, row)| row.main) {
-                property_row(ui, fields, index, row);
-            }
-            for (index, row) in filters.totals.iter_mut().enumerate() {
-                stat_row(ui, fields, Id::unique(("total", index)), row, false);
-            }
-        });
-    }
-    if !filters.stats.is_empty() {
-        section(ui, PANEL, |ui| {
-            title(ui, t("옵션", "Modifiers"));
-            for (index, row) in filters.stats.iter_mut().enumerate() {
-                stat_row(ui, fields, Id::unique(("stat", index)), row, filters.map);
-            }
-        });
-    }
-    let active = filters.other_conditions();
-    if !filters.base_optional() && filters.corrupted.is_none() && filters.properties.iter().all(|row| row.main) {
-        return;
-    }
-    section(ui, PANEL, |ui| {
-        let mut text = t("기타 조건", "Other conditions").to_owned();
-        if !active.is_empty() {
-            text = format!("{text} · {}", active.join(", "));
+    let (kind, tier) = (row.line.kind, row.line.tier);
+    let key = map.then(|| mark_key(&row.line.text));
+    filter_row(ui, fields, id, row.line.text.clone(), key, &mut row.enabled, searchable, numbers, |ui| {
+        tag(ui, kind);
+        if let Some(tier) = tier {
+            let top = if tier == 1 { WARNING } else { FAINT };
+            ui.label(RichText::new(format!("{} {tier}", t("티어", "tier"))).small().color(top));
         }
-        egui::CollapsingHeader::new(muted(text)).id_salt("other").show_unindented(ui, |ui| {
-            if filters.base_optional()
-                && let Some(base) = &filters.base_type
-            {
-                check(ui, &mut filters.base_enabled, true, format!("{}: {base}", t("같은 베이스만", "Only this base")), None);
-            }
-            for (index, row) in filters.properties.iter_mut().enumerate().filter(|(_, row)| !row.main) {
-                property_row(ui, fields, index, row);
-            }
-            if let Some(corrupted) = &mut filters.corrupted {
-                let label = if corrupted.value { t("타락한 매물만", "Only corrupted") } else { t("타락하지 않은 매물만", "Only not corrupted") };
-                check(ui, &mut corrupted.enabled, true, label.into(), None);
-            }
-        });
     });
 }
 
-/// What stands between the text of a row and its numbers.
-enum Badge {
-    Tier(Option<u32>),
-    Mark(String),
+fn filter_rows(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    // Keeps the numbers clear of the scroll bar.
+    ui.set_max_width(ui.available_width() - 8.0);
+    for (index, row) in filters.properties.iter_mut().enumerate().filter(|(_, row)| !row.property.is_basic()) {
+        property_row(ui, fields, index, row);
+    }
+    for (index, row) in filters.totals.iter_mut().enumerate() {
+        stat_row(ui, fields, Id::unique(("total", index)), row, false);
+    }
+    for (index, row) in filters.stats.iter_mut().enumerate() {
+        stat_row(ui, fields, Id::unique(("stat", index)), row, filters.map);
+    }
 }
 
+/// `mark` is the key of a map modifier, which the user can rate. `below` adds the second line.
 #[allow(clippy::too_many_arguments)]
 fn filter_row(
     ui: &mut Ui,
     fields: &mut Fields,
     id: Id,
     label: String,
-    badge: Badge,
+    mark: Option<String>,
     enabled: &mut bool,
     searchable: bool,
     numbers: Option<(&mut Option<f64>, &mut Option<f64>, f64)>,
+    below: impl FnOnce(&mut Ui),
 ) {
-    ui.horizontal(|ui| {
+    ui.add_space(5.0);
+    // The numbers stand beside the first line of the text.
+    ui.horizontal_top(|ui| {
         let gap = ui.spacing().item_spacing.x;
-        let mark = match &badge {
-            Badge::Mark(key) => settings::with(|settings| settings.map_marks.get(key).copied()),
-            Badge::Tier(_) => None,
-        };
-        let badge_width = if matches!(badge, Badge::Mark(_)) { MARK_WIDTH } else { BADGE_WIDTH };
-        let width = ui.available_width() - 2.0 * NUMBER_WIDTH - badge_width - 3.0 * gap;
+        let rating = mark.as_ref().and_then(|key| settings::with(|settings| settings.map_marks.get(key).copied()));
+        let mark_width = if mark.is_some() { MARK_WIDTH + gap } else { 0.0 };
+        let width = ui.available_width() - 2.0 * NUMBER_WIDTH - 1.0 - mark_width - gap;
         ui.allocate_ui_with_layout(vec2(width, 24.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
-            check(ui, enabled, searchable, label, mark.map(|mark| mark_style(mark).0));
+            check(ui, enabled, searchable, label, rating.map(|mark| mark_style(mark).0));
+            ui.horizontal(|ui| {
+                ui.add_space(23.0);
+                below(ui);
+            });
         });
-        cell(ui, badge_width, Layout::right_to_left(Align::Center), |ui| {
-            match badge {
-                Badge::Tier(Some(tier)) => _ = ui.label(muted(format!("T{tier}")).small()),
-                Badge::Tier(None) => {}
-                Badge::Mark(key) => {
-                    if mark_button(ui, mark) {
-                        settings::change(|settings| match Mark::next(mark) {
-                            Some(mark) => _ = settings.map_marks.insert(key, mark),
-                            None => _ = settings.map_marks.remove(&key),
-                        });
-                    }
-                }
-            }
-        });
+        if let Some(key) = mark
+            && mark_button(ui, rating)
+        {
+            settings::change(|settings| match Mark::next(rating) {
+                Some(mark) => _ = settings.map_marks.insert(key, mark),
+                None => _ = settings.map_marks.remove(&key),
+            });
+        }
         if let Some((min, max, value)) = numbers {
             if !*enabled {
                 ui.visuals_mut().override_text_color = Some(MUTED);
             }
+            ui.spacing_mut().item_spacing.x = 1.0;
             let changed = fields.number(ui, id.with("min"), t("최소", "min"), min, value);
             // Editing a number means the user wants the condition.
             if fields.number(ui, id.with("max"), t("최대", "max"), max, value) || changed {
@@ -467,6 +570,9 @@ fn filter_row(
             }
         }
     });
+    ui.add_space(5.0);
+    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0, LINE));
+    ui.add_space(1.0);
 }
 
 /// Listings of one seller at one price count once, so nobody can fill the list.
@@ -487,13 +593,13 @@ fn grouped(listings: &[Listing]) -> Vec<(&Listing, usize)> {
 
 /// The cheapest and the middle price stay visible while the list scrolls. The site sorts by value,
 /// so the middle row is right even when the currencies differ.
-fn summary(ui: &mut Ui, total: u64, groups: &[(&Listing, usize)], icons: &[TextureHandle; 3]) {
+fn summary(ui: &mut Ui, groups: &[(&Listing, usize)], icons: &[TextureHandle; 3]) {
     ui.horizontal(|ui| {
         ui.set_min_height(28.0);
         let prices: Vec<_> = groups.iter().filter_map(|(listing, _)| listing.price.as_ref()).collect();
         if let Some(lowest) = prices.first() {
             ui.label(muted(t("최저", "lowest")).small());
-            price(ui, 20.0, lowest.amount, &lowest.currency, icons);
+            price(ui, 18.0, lowest.amount, &lowest.currency, icons);
         }
         if prices.len() >= 3 {
             let middle = prices[(prices.len() - 1) / 2];
@@ -502,12 +608,55 @@ fn summary(ui: &mut Ui, total: u64, groups: &[(&Listing, usize)], icons: &[Textu
                 "en" => format!("median of {}", prices.len()),
                 _ => format!("{}개 중간값", prices.len()),
             }).small());
-            price(ui, 20.0, middle.amount, &middle.currency, icons);
+            price(ui, 18.0, middle.amount, &middle.currency, icons);
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(muted(format!("{} {total}{}", t("매물", "listings"), t("개", ""))).small());
-        });
     });
+}
+
+/// The columns that a list of results needs.
+#[derive(Clone, Copy)]
+struct Columns {
+    stock: bool,
+    level: bool,
+    seller: bool,
+}
+
+const PRICE_WIDTH: f32 = 142.0;
+const STOCK_WIDTH: f32 = 48.0;
+const LEVEL_WIDTH: f32 = 80.0;
+const AGE_WIDTH: f32 = 92.0;
+
+fn table_head(ui: &mut Ui, columns: Columns) {
+    let left = Layout::left_to_right(Align::Center);
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        let mut head = |width, text: &str| cell(ui, width, left, |ui| _ = ui.label(muted(text).small()));
+        head(PRICE_WIDTH, t("가격", "Price"));
+        if columns.stock {
+            head(STOCK_WIDTH, t("재고", "Stock"));
+        }
+        if columns.level {
+            head(LEVEL_WIDTH, t("아이템 레벨", "Item level"));
+        }
+        head(AGE_WIDTH, t("등록 시간", "Listed"));
+        if columns.seller {
+            head(60.0, t("판매자", "Seller"));
+        }
+    });
+}
+
+/// Every second row has a lighter background.
+fn striped(ui: &mut Ui, index: usize, add: impl FnOnce(&mut Ui)) -> egui::Response {
+    let behind = ui.painter().add(egui::Shape::Noop);
+    let row = ui.horizontal(|ui| {
+        ui.set_min_width(ui.available_width());
+        ui.add_space(6.0);
+        add(ui);
+    });
+    if index % 2 == 0 {
+        ui.painter().set(behind, egui::Shape::rect_filled(row.response.rect, CornerRadius::ZERO, STRIPE));
+    }
+    row.response
 }
 
 /// Returns true when the user asks for the item listings instead of the exchange.
@@ -530,10 +679,12 @@ fn results(ui: &mut Ui, view: &View, icons: &[TextureHandle; 3]) -> bool {
         }
         Search::Offers(offers) => {
             scroll(ui, |ui| {
+                let mut index = 0;
                 for group in offers.chunk_by(|a, b| a.have_currency == b.have_currency) {
                     title(ui, &format!("{} {}", currency_name(&group[0].have_currency), t("교환", "offers")));
                     for offer in group {
-                        offer_row(ui, offer, icons);
+                        offer_row(ui, index, offer, icons);
+                        index += 1;
                     }
                 }
             });
@@ -541,13 +692,20 @@ fn results(ui: &mut Ui, view: &View, icons: &[TextureHandle; 3]) -> bool {
         Search::Done { total: 0, .. } => {
             ui.label(muted(t("조건에 맞는 매물이 없습니다.", "Nothing matches these conditions.")));
         }
-        Search::Done { total, listings, .. } => {
+        Search::Done { listings, .. } => {
             let groups = grouped(listings);
-            summary(ui, *total, &groups, icons);
+            summary(ui, &groups, icons);
+            let by_level = |row: &PropertyRow| row.property == Property::ItemLevel;
+            let columns = Columns {
+                stock: listings.iter().any(|listing| listing.stack > 1),
+                level: view.filters.as_ref().is_some_and(|filters| filters.properties.iter().any(by_level)),
+                seller: settings::with(|settings| settings.show_seller),
+            };
+            table_head(ui, columns);
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs() as i64);
             scroll(ui, |ui| {
-                for (listing, count) in groups {
-                    listing_row(ui, listing, count, icons, now);
+                for (index, (listing, count)) in groups.into_iter().enumerate() {
+                    listing_row(ui, index, listing, count, columns, icons, now);
                 }
             });
         }
@@ -556,7 +714,10 @@ fn results(ui: &mut Ui, view: &View, icons: &[TextureHandle; 3]) -> bool {
 }
 
 fn scroll(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    egui::ScrollArea::vertical().id_salt("results").auto_shrink([false, false]).show(ui, add);
+    egui::ScrollArea::vertical().id_salt("results").auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui);
+    });
 }
 
 fn price(ui: &mut Ui, size: f32, amount: f64, currency: &str, icons: &[TextureHandle; 3]) {
@@ -571,11 +732,6 @@ fn coin(ui: &mut Ui, currency: &str, size: f32, icons: &[TextureHandle; 3]) {
     };
 }
 
-/// A thin line between rows.
-fn rule(ui: &Ui, row: Rect) {
-    ui.painter().hline(row.x_range(), row.bottom() + 2.0, Stroke::new(1.0, Color32::from_rgb(40, 37, 32)));
-}
-
 /// Enough digits to compare prices, also far below 1.
 fn short(amount: f64) -> String {
     let digits = match amount.abs() {
@@ -588,10 +744,10 @@ fn short(amount: f64) -> String {
     ((amount * scale).round() / scale).to_string()
 }
 
-fn offer_row(ui: &mut Ui, offer: &Offer, icons: &[TextureHandle; 3]) {
+fn offer_row(ui: &mut Ui, index: usize, offer: &Offer, icons: &[TextureHandle; 3]) {
     let left = Layout::left_to_right(Align::Center);
-    let row = ui.horizontal(|ui| {
-        cell(ui, 110.0, left, |ui| price(ui, 16.0, offer.have_amount / offer.want_amount, &offer.have_currency, icons));
+    striped(ui, index, |ui| {
+        cell(ui, 110.0, left, |ui| price(ui, 15.0, offer.have_amount / offer.want_amount, &offer.have_currency, icons));
         cell(ui, 90.0, left, |ui| {
             let ratio = format!("{} : {}", short(offer.have_amount), short(offer.want_amount));
             ui.add(egui::Label::new(muted(ratio)).truncate());
@@ -599,48 +755,59 @@ fn offer_row(ui: &mut Ui, offer: &Offer, icons: &[TextureHandle; 3]) {
         cell(ui, 90.0, left, |ui| {
             ui.add(egui::Label::new(format!("{} {}", t("재고", "stock"), offer.stock)).truncate());
         });
-        cell(ui, ui.available_width(), left, |ui| {
-            ui.add(egui::Label::new(muted(&offer.account)).truncate());
-        });
+        if settings::with(|settings| settings.show_seller) {
+            cell(ui, ui.available_width(), left, |ui| {
+                ui.add(egui::Label::new(muted(&offer.account).small()).truncate());
+            });
+        }
     });
-    rule(ui, row.response.rect);
 }
 
-fn listing_row(ui: &mut Ui, listing: &Listing, count: usize, icons: &[TextureHandle; 3], now: i64) {
+fn listing_row(
+    ui: &mut Ui,
+    index: usize,
+    listing: &Listing,
+    count: usize,
+    columns: Columns,
+    icons: &[TextureHandle; 3],
+    now: i64,
+) {
     let left = Layout::left_to_right(Align::Center);
-    let row = ui.horizontal(|ui| {
-        cell(ui, 110.0, left, |ui| match &listing.price {
-            None => {
-                ui.label(muted(t("가격 없음", "no price")));
+    let row = striped(ui, index, |ui| {
+        cell(ui, PRICE_WIDTH, left, |ui| {
+            match &listing.price {
+                None => _ = ui.label(muted(t("가격 없음", "no price"))),
+                Some(listed) => price(ui, 15.0, listed.amount, &listed.currency, icons),
             }
-            Some(listed) => price(ui, 16.0, listed.amount, &listed.currency, icons),
-        });
-        cell(ui, 44.0, left, |ui| {
             if count > 1 {
-                ui.label(RichText::new(format!("×{count}")).small().color(GOLD));
+                let text = RichText::new(format!("×{count}")).small().color(BAR);
+                Frame::new().fill(MUTED).corner_radius(3).inner_margin(Margin::symmetric(4, 0)).show(ui, |ui| ui.label(text));
             }
-            if listing.stack > 1 {
-                ui.label(muted(format!("{}{}", listing.stack, t("개", " pcs"))).small());
-            }
-        });
-        cell(ui, 26.0, left, |ui| {
             if listing.instant_buyout {
                 ui.label(RichText::new(t("즉시", "buy")).small().color(INSTANT));
             }
         });
-        let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-        ui.painter().circle_filled(dot.center(), 3.5, if listing.online.is_some() { INSTANT } else { FAINT });
-        let rest = ui.available_width() - 72.0 - ui.spacing().item_spacing.x;
-        cell(ui, rest, left, |ui| {
-            ui.add(egui::Label::new(muted(&listing.account)).truncate());
+        if columns.stock {
+            cell(ui, STOCK_WIDTH, left, |ui| _ = ui.label(listing.stack.to_string()));
+        }
+        if columns.level {
+            cell(ui, LEVEL_WIDTH, left, |ui| {
+                _ = ui.label(listing.item_level.filter(|level| *level > 0).map(|level| level.to_string()).unwrap_or_default());
+            });
+        }
+        cell(ui, AGE_WIDTH, left, |ui| {
+            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 4.0, if listing.online.is_some() { INSTANT } else { CORRUPTED });
+            ui.label(RichText::new(ago(&listing.indexed, now).unwrap_or_default()).small());
         });
-        cell(ui, 72.0, Layout::right_to_left(Align::Center), |ui| {
-            ui.label(muted(ago(&listing.indexed, now).unwrap_or_default()));
-        });
+        if columns.seller {
+            cell(ui, ui.available_width(), left, |ui| {
+                ui.add(egui::Label::new(RichText::new(&listing.account).small()).truncate());
+            });
+        }
     });
-    rule(ui, row.response.rect);
     if !listing.mods.is_empty() {
-        row.response.on_hover_ui(|ui| {
+        row.on_hover_ui(|ui| {
             for name in [&listing.name, &listing.type_line].into_iter().flatten().filter(|name| !name.is_empty()) {
                 ui.label(RichText::new(name).font(bold(14.0)));
             }
@@ -693,28 +860,24 @@ fn ago(time: &str, now: i64) -> Option<String> {
     })
 }
 
-fn footer(ui: &mut Ui, search: &Search, rates: Option<&Rates>, icons: &[TextureHandle; 3]) {
-    section(ui, PANEL, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(muted(t("Esc 닫기", "Esc closes")).small());
-            if let Some(rates) = rates {
-                ui.add_space(8.0);
-                coin(ui, "divine", 16.0, icons);
-                for (currency, value) in &rates.values {
-                    ui.label(muted(format!("= {}", short(*value))).small());
-                    coin(ui, currency, 16.0, icons);
+/// Search button, number of results and the link to the site. Returns true when a search was asked for.
+fn search_row(ui: &mut Ui, filters: &Filters, search: &Search, fields: &mut Fields) -> bool {
+    let ready = filters.can_search() && !matches!(search, Search::Running);
+    ui.horizontal(|ui| {
+        let button = egui::Button::new(t("검색", "Search")).min_size(vec2(80.0, 28.0));
+        let clicked = ui.add_enabled(ready, button).clicked();
+        if let Search::Done { total, page, .. } = search {
+            ui.label(muted(format!("{}: {total}", t("검색 결과", "Results"))));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button(t("거래소", "Trade site")).clicked() {
+                    platform::open_page(page);
                 }
-            }
-            if let Search::Done { page, .. } = search {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let link = RichText::new(t("거래소에서 보기", "Open on the trade site")).small().color(GOLD);
-                    if ui.add(egui::Label::new(link).sense(Sense::click())).clicked() {
-                        platform::open_page(page);
-                    }
-                });
-            }
-        });
-    });
+            });
+        }
+        let submitted = std::mem::take(&mut fields.submit);
+        ready && (clicked || submitted)
+    })
+    .inner
 }
 
 impl Overlay {
@@ -740,65 +903,53 @@ impl Overlay {
         let new_item = std::mem::replace(&mut self.revision, view.revision) != view.revision;
         if new_item {
             fields.editing = None;
+            fields.collapsed = false;
             ui.memory_mut(|m| m.stop_text_input());
         }
 
         let frame = Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).inner_margin(1.0);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let height = ui.available_height();
-            header(ui, view, &mut picked);
-            if let Some(notice) = &view.notice {
-                section(ui, PANEL, |ui| ui.colored_label(ERROR, notice));
-            }
-            if let Some(item) = &view.item {
-                section(ui, PANEL, |ui| {
-                    item_block(ui, item);
-                    if let Some(filters) = view.filters.as_ref().filter(|filters| filters.map) {
-                        map_summary(ui, filters);
-                    }
-                });
-                if !view.candidates.is_empty() {
-                    identified = unique_picker(ui, &view.candidates);
+            header(ui, view, icons, &mut picked);
+            Frame::new().inner_margin(SIDE).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let height = ui.available_height();
+                if let Some(notice) = &view.notice {
+                    ui.colored_label(ERROR, notice);
                 }
-            } else if view.notice.is_none() {
-                let key = settings::current().price_key;
-                let text = match t("ko", "en") {
-                    "en" => format!("Point at an item in the game and press {key}."),
-                    _ => format!("게임에서 아이템에 마우스를 올리고 {key} 키를 누르세요."),
+                let Some(item) = &view.item else {
+                    if view.notice.is_none() {
+                        let key = settings::with(|settings| settings.price_key);
+                        ui.label(muted(match t("ko", "en") {
+                            "en" => format!("Point at an item in the game and press {key}."),
+                            _ => format!("게임에서 아이템에 마우스를 올리고 {key} 키를 누르세요."),
+                        }));
+                    }
+                    return;
                 };
-                section(ui, PANEL, |ui| ui.label(muted(text)));
-            }
-            if let Some(filters) = &mut view.filters {
-                // The rest of the window belongs to the prices, however many conditions there are.
-                let mut area = egui::ScrollArea::vertical().id_salt("conditions").max_height(height * 0.5);
-                if new_item {
-                    area = area.vertical_scroll_offset(0.0);
+                if !view.candidates.is_empty() {
+                    identified = unique_picker(ui, item, &view.candidates);
                 }
-                area.auto_shrink([false, true]).show(ui, |ui| filter_rows(ui, filters, fields));
-                section(ui, PANEL, |ui| {
-                    let ready = filters.can_search() && !matches!(view.search, Search::Running);
-                    let text = RichText::new(t("검색", "Search")).font(bold(14.0)).color(PANEL);
-                    let button = egui::Button::new(text).fill(GOLD).stroke(Stroke::NONE);
-                    let clicked = ui
-                        .add_enabled_ui(ready, |ui| ui.add_sized([ui.available_width(), 32.0], button).clicked())
-                        .inner;
-                    let submitted = std::mem::take(&mut fields.submit);
-                    search = ready && (clicked || submitted);
-                });
-                let rest = (ui.available_height() - FOOTER).max(0.0);
-                ui.allocate_ui(vec2(ui.available_width(), rest), |ui| {
-                    let wants_listings = section(ui, RESULTS, |ui| {
-                        ui.set_height((rest - 14.0).max(0.0));
-                        results(ui, view, icons)
-                    });
-                    if wants_listings {
-                        (search, exchange) = (true, false);
+                let Some(filters) = &mut view.filters else { return };
+                name_bar(ui, item, filters);
+                if filters.map {
+                    map_summary(ui, filters);
+                }
+                chips(ui, filters, fields);
+                if !fields.collapsed {
+                    // The rest of the window belongs to the prices, however many conditions there are.
+                    let mut area = egui::ScrollArea::vertical().id_salt("conditions").max_height(height * 0.52);
+                    if new_item {
+                        area = area.vertical_scroll_offset(0.0);
                     }
-                });
-                let rates = view.rates.as_ref().filter(|rates| Some(&rates.league) == view.league.as_ref());
-                footer(ui, &view.search, rates, icons);
-            }
+                    area.auto_shrink([false, true]).show(ui, |ui| filter_rows(ui, filters, fields));
+                }
+                search = search_row(ui, filters, &view.search, fields);
+                if results(ui, view, icons) {
+                    (search, exchange) = (true, false);
+                }
+            });
         });
 
         // A field that used the wheel clears the scroll; anything left moved the page.
