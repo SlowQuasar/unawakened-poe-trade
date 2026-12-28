@@ -135,6 +135,42 @@ impl Command {
     }
 }
 
+/// How many searches can be saved, in all lists together.
+pub const SEARCHES: usize = 100;
+/// The search field of the game takes no more.
+pub const LONGEST_SEARCH: usize = 250;
+
+/// Words or a regular expression for the stash search.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Search {
+    /// Shown instead of the text, when there is one.
+    pub name: String,
+    pub text: String,
+    #[serde(deserialize_with = "usable_key")]
+    pub key: Option<Hotkey>,
+}
+
+impl Search {
+    pub fn label(&self) -> &str {
+        if self.name.trim().is_empty() { &self.text } else { &self.name }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchList {
+    pub title: String,
+    pub entries: Vec<Search>,
+}
+
+/// What a hotkey or a click types into the game.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Typed {
+    Chat(Command),
+    Stash(Search),
+}
+
 /// A key that cannot be used must not cost the user all other settings.
 fn usable_key<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Hotkey>, D::Error> {
     Ok(Option::<String>::deserialize(from)?.and_then(|text| text.parse().ok()))
@@ -195,6 +231,10 @@ pub struct Settings {
     /// Keys of the lookups, in the order of [`TOOLS`].
     #[serde(deserialize_with = "usable_keys")]
     pub tool_keys: [Option<Hotkey>; TOOLS.len()],
+    pub searches: Vec<SearchList>,
+    /// Shows the saved searches.
+    #[serde(deserialize_with = "usable_key")]
+    pub searches_key: Option<Hotkey>,
     /// Ctrl and the mouse wheel change the stash tab, wherever the cursor is.
     pub stash_scroll: bool,
     /// Asks poeprices.info about rare items, which sends them the item text.
@@ -226,6 +266,8 @@ impl Settings {
             price_key: Hotkey { ctrl: true, shift: false, alt: false, key: 0x44 },
             toggle_key: Hotkey { ctrl: false, shift: true, alt: false, key: 0x20 },
             tool_keys: [None; TOOLS.len()],
+            searches: Vec::new(),
+            searches_key: Some(Hotkey { ctrl: false, shift: false, alt: true, key: 0x46 }),
             stash_scroll: true,
             prediction: false,
             currencies: BTreeMap::new(),
@@ -263,12 +305,20 @@ impl Settings {
         self.zoom = self.zoom.clamp(*ZOOMS.start(), *ZOOMS.end());
         self.private_league = self.private_league.trim().into();
         self.commands.truncate(COMMANDS);
+        let mut room = SEARCHES;
+        for list in &mut self.searches {
+            list.entries.truncate(room);
+            room -= list.entries.len();
+        }
         if self.price_key == self.toggle_key {
             (self.price_key, self.toggle_key) = (Self::new().price_key, Self::new().toggle_key);
         }
         // One key can only do one thing.
         let mut used = vec![self.price_key, self.toggle_key];
-        for own in self.tool_keys.iter_mut().chain(self.commands.iter_mut().map(|command| &mut command.key)) {
+        let commands = self.commands.iter_mut().map(|command| &mut command.key);
+        let searches = self.searches.iter_mut().flat_map(|list| &mut list.entries).map(|search| &mut search.key);
+        // The list comes last: its key was there before the user chose any.
+        for own in self.tool_keys.iter_mut().chain(commands).chain(searches).chain([&mut self.searches_key]) {
             match *own {
                 Some(key) if used.contains(&key) => *own = None,
                 Some(key) => used.push(key),
@@ -278,10 +328,24 @@ impl Settings {
         self
     }
 
-    /// Every hotkey in the order the platform numbers them: price, toggle, the tools, then the commands.
+    /// Every hotkey in the order the platform numbers them: price, toggle, the tools,
+    /// the list of searches, the commands, then the searches.
     pub fn hotkeys(&self) -> Vec<Option<Hotkey>> {
         let own = [Some(self.price_key), Some(self.toggle_key)];
-        own.into_iter().chain(self.tool_keys).chain(self.commands.iter().map(|command| command.key)).collect()
+        let commands = self.commands.iter().map(|command| command.key);
+        let searches = self.searches.iter().flat_map(|list| &list.entries).map(|search| search.key);
+        own.into_iter().chain(self.tool_keys).chain([self.searches_key]).chain(commands).chain(searches).collect()
+    }
+
+    /// The commands and after them the searches, numbered like in `hotkeys`.
+    pub fn typed(&self, position: usize) -> Option<Typed> {
+        match self.commands.get(position) {
+            Some(command) => Some(Typed::Chat(command.clone())),
+            None => {
+                let mut searches = self.searches.iter().flat_map(|list| &list.entries);
+                searches.nth(position - self.commands.len()).cloned().map(Typed::Stash)
+            }
+        }
     }
 }
 
@@ -328,6 +392,19 @@ fn from_electron(text: &str) -> Option<Settings> {
     if let Some(check) = widgets.iter().find(|widget| widget["wmType"] == "item-check") {
         for (own, name) in new.tool_keys.iter_mut().zip(["wikiKey", "poedbKey", "craftOfExileKey", "stashSearchKey"]) {
             *own = check[name].as_str().and_then(|key| key.parse().ok());
+        }
+    }
+    for widget in widgets.iter().filter(|widget| widget["wmType"] == "stash-search") {
+        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+        let entries = widget["entries"].as_array().into_iter().flatten().map(|entry| Search {
+            name: text(&entry["name"]),
+            text: text(&entry["text"]),
+            // The keys of a whole list can be turned off there.
+            key: entry["hotkey"].as_str().filter(|_| widget["enableHotkeys"] != false).and_then(|key| key.parse().ok()),
+        });
+        let entries: Vec<_> = entries.filter(|search| !search.text.is_empty()).collect();
+        if !entries.is_empty() {
+            new.searches.push(SearchList { title: text(&widget["wmTitle"]), entries });
         }
     }
     if let Some(maps) = widgets.iter().find(|widget| widget["wmType"] == "item-check").map(|widget| &widget["maps"]) {
@@ -413,8 +490,9 @@ fn store(settings: Settings) {
 
 fn read(folder: &Path) -> Settings {
     let file = folder.join("native-settings.json");
+    let electron = || from_electron(&std::fs::read_to_string(folder.join("apt-data/config.json")).ok()?);
     match std::fs::read_to_string(&file) {
-        Ok(text) => match serde_json::from_str::<Settings>(&text) {
+        Ok(text) => match complete(&text, electron) {
             Ok(settings) => settings.repaired(),
             Err(error) => {
                 eprintln!("settings are unreadable, using the defaults: {error}");
@@ -423,11 +501,21 @@ fn read(folder: &Path) -> Settings {
                 Settings::new()
             }
         },
-        Err(_) => std::fs::read_to_string(folder.join("apt-data/config.json"))
-            .ok()
-            .and_then(|text| from_electron(&text))
-            .unwrap_or_default(),
+        Err(_) => electron().unwrap_or_default(),
     }
+}
+
+/// What an older version did not know yet still comes from the Electron version.
+fn complete(text: &str, electron: impl FnOnce() -> Option<Settings>) -> serde_json::Result<Settings> {
+    let own: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text)?;
+    if own.contains_key("searches") {
+        return serde_json::from_str(text);
+    }
+    let mut all = serde_json::to_value(electron().unwrap_or_default())?;
+    for (key, value) in own {
+        all[key] = value;
+    }
+    serde_json::from_value(all)
 }
 
 fn write(folder: &Path, settings: &Settings) -> std::io::Result<()> {
@@ -477,7 +565,9 @@ mod tests {
     fn takes_over_the_old_settings() {
         let old = r#"{"language":"ko","useIntlSite":true,"overlayKey":"Alt + F2","fontSize":22,"restoreClipboard":true,"leagueId":"Covens (PL123)",
             "commands":[{"text":"/hideout","hotkey":"F5","send":true},{"text":"@last ty","hotkey":null,"send":false},{"text":"/a","hotkey":"F5"}],
-            "widgets":[{"wmType":"menu"},{"wmType":"item-check","maps":{"profile":2,"selectedStats":[
+            "widgets":[{"wmType":"menu"},{"wmType":"stash-search","wmTitle":"Map rolling","enableHotkeys":true,"entries":[
+                {"id":1,"name":"RF","text":"\"!및.*감|력의 4\\d%\"","hotkey":"F3"},{"id":2,"name":"","text":"","hotkey":null}]},
+              {"wmType":"stash-search","wmTitle":"Off","enableHotkeys":false,"entries":[{"id":1,"name":"","text":"Fossil","hotkey":"F4"}]},{"wmType":"item-check","maps":{"profile":2,"selectedStats":[
                 {"matcher":"플레이어의 방어도 #% 감폭","decision":"dw-"},{"matcher":"지역에 고유 보스 2마리 등장","decision":"-s-"}]}},{"wmType":"price-check","hotkey":"E","hotkeyHold":"Alt","searchStatRange":0,"showSeller":false}]}"#;
         let new = from_electron(old).unwrap();
         assert_eq!((new.english, new.global_site, new.range, new.zoom), (false, true, 0, 140));
@@ -488,6 +578,42 @@ mod tests {
         assert_eq!(commands, [("/hideout", true, true), ("@last ty", false, false), ("/a", false, true)]);
         assert_eq!(new.map_marks, BTreeMap::from([(mark_key("플레이어의 방어도 30% 감폭"), Mark::Warning)]));
         assert!(from_electron("{}").is_none());
+
+        let rf = Search { name: "RF".into(), text: r#""!및.*감|력의 4\d%""#.into(), key: "F3".parse().ok() };
+        let fossil = Search { text: "Fossil".into(), ..Default::default() };
+        let list = |title: &str, search: &Search| SearchList { title: title.into(), entries: vec![search.clone()] };
+        assert_eq!(new.searches, [list("Map rolling", &rf), list("Off", &fossil)]);
+        assert_eq!((rf.label(), fossil.label()), ("RF", "Fossil"));
+
+        // Somebody who already used a version without the searches gets them too, and keeps the rest.
+        let updated = complete(r#"{"range":15}"#, || Some(new.clone())).unwrap();
+        assert_eq!(updated, Settings { range: 15, ..new.clone() });
+        let emptied = complete(r#"{"range":15,"searches":[]}"#, || panic!("not asked")).unwrap();
+        assert_eq!(emptied, Settings { range: 15, ..Settings::new() });
+    }
+
+    #[test]
+    #[ignore = "reads the settings of the person running it, changes nothing"]
+    fn live_import() {
+        for list in read(&folder().unwrap()).searches {
+            println!("{list:?}");
+        }
+    }
+
+    #[test]
+    fn numbers_the_hotkeys() {
+        let search = |text: &str, key: &str| Search { text: text.into(), key: key.parse().ok(), ..Default::default() };
+        let list = |entries| SearchList { title: String::new(), entries };
+        let searches = vec![list(vec![search("a", "F3")]), list(vec![search("b", "F5"), search("c", "Alt + F")])];
+        let settings = Settings { searches, ..Settings::new() }.repaired();
+        // F5 belongs to a command already, and the user's Alt + F is worth more than our default.
+        let keys: Vec<_> = settings.hotkeys().into_iter().map(|key| key.map_or(String::new(), |key| key.to_string())).collect();
+        assert_eq!(keys, ["Ctrl + D", "Shift + Space", "", "", "", "", "", "F5", "F9", "F3", "", "Alt + F"]);
+        assert_eq!(settings.typed(1), Some(Typed::Chat(Command::new("/exit", "F9"))));
+        assert_eq!(settings.typed(4), Some(Typed::Stash(search("c", "Alt + F"))));
+        assert_eq!(settings.typed(5), None);
+        let many = Settings { searches: vec![list(vec![Search::default(); 70]); 3], ..Settings::new() }.repaired();
+        assert_eq!(many.searches.iter().map(|list| list.entries.len()).collect::<Vec<_>>(), [70, 30, 0]);
     }
 
     #[test]

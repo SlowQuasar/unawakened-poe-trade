@@ -511,7 +511,9 @@ impl Worker {
         match tool {
             Tool::Similar => {
                 let unique = item.rarity == Some(Rarity::Unique) && !item.unidentified;
-                crate::chat::search_stash(if unique { &item.name } else { &item.base_type }, held);
+                let name = if unique { &item.name } else { &item.base_type };
+                // Quotes make the game look for the whole name.
+                crate::chat::search_stash(&format!("\"{name}\""), held);
             }
             _ => platform::open_page(&page(tool, game, &item.ref_name, &text, settings::current().english)),
         }

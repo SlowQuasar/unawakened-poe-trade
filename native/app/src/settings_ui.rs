@@ -5,7 +5,9 @@ use egui::{Align, Button, Color32, Event, Frame, Id, Key, Layout, Margin, Rect, 
 use core_types::Game;
 
 use crate::platform;
-use crate::settings::{self, COMMANDS, TOOLS, Tool, Command, Hotkey, Mark, RANGES, Settings, ZOOMS, t};
+use crate::settings::{
+    self, COMMANDS, Command, Hotkey, LONGEST_SEARCH, Mark, RANGES, SEARCHES, Search, SearchList, Settings, TOOLS, Tool, ZOOMS, t,
+};
 use crate::ui::{BAR, BUTTON, ERROR, GOLD, MUTED, PANEL, TEXT, close_button, mark_button, muted};
 use crate::update::{self, REPOSITORY, State, VERSION};
 
@@ -18,6 +20,7 @@ const BUTTONS: f32 = 50.0;
 enum Page {
     Hotkeys,
     Chat,
+    Searches,
     General,
     Prices,
     Maps,
@@ -25,13 +28,14 @@ enum Page {
 }
 
 /// Groups are separated by a line.
-const MENU_GROUPS: [&[Page]; 4] = [&[Page::Hotkeys, Page::Chat], &[Page::General], &[Page::Prices, Page::Maps], &[Page::About]];
+const MENU_GROUPS: [&[Page]; 4] = [&[Page::Hotkeys, Page::Chat, Page::Searches], &[Page::General], &[Page::Prices, Page::Maps], &[Page::About]];
 
 impl Page {
     fn name(self) -> &'static str {
         match self {
             Self::Hotkeys => t("단축키", "Hotkeys"),
             Self::Chat => t("채팅", "Chat"),
+            Self::Searches => t("보관함 검색", "Stash searches"),
             Self::General => t("일반", "General"),
             Self::Prices => t("가격 확인", "Price check"),
             Self::Maps => t("지도", "Maps"),
@@ -41,7 +45,7 @@ impl Page {
 }
 
 /// Where the commands start in `Settings::hotkeys`.
-const FIRST_COMMAND: usize = 2 + TOOLS.len();
+const FIRST_COMMAND: usize = 3 + TOOLS.len();
 
 #[derive(Clone, Copy, PartialEq)]
 enum Slot {
@@ -49,18 +53,27 @@ enum Slot {
     Toggle,
     /// By position in `TOOLS`.
     Tool(usize),
+    /// The list of saved searches.
+    Searches,
     /// By position in the settings.
     Command(usize),
+    /// By list and position in it.
+    Search(usize, usize),
 }
 
 impl Slot {
     /// Where `Settings::hotkeys` has it.
-    fn position(self) -> usize {
+    fn position(self, settings: &Settings) -> usize {
         match self {
             Self::Price => 0,
             Self::Toggle => 1,
             Self::Tool(index) => index + 2,
+            Self::Searches => FIRST_COMMAND - 1,
             Self::Command(index) => index + FIRST_COMMAND,
+            Self::Search(list, index) => {
+                let before: usize = settings.searches[..list].iter().map(|list| list.entries.len()).sum();
+                FIRST_COMMAND + settings.commands.len() + before + index
+            }
         }
     }
 }
@@ -231,6 +244,10 @@ impl Screen {
         }
         self.draft.map_marks = marks;
         self.draft.commands.retain(|command| !command.text.trim().is_empty());
+        for list in &mut self.draft.searches {
+            list.entries.retain(|search| !search.text.trim().is_empty());
+        }
+        self.draft.searches.retain(|list| !list.entries.is_empty());
         *settings = self.draft;
     }
 
@@ -289,6 +306,7 @@ impl Screen {
                 );
             }
             Page::Chat => self.commands(ui),
+            Page::Searches => self.searches(ui),
             Page::General => self.general(ui),
             Page::Prices => {
                 field(ui, t("검색 범위", "Search range"), |ui| {
@@ -512,18 +530,110 @@ impl Screen {
         );
     }
 
+    fn searches(&mut self, ui: &mut Ui) {
+        row(ui, t("게임에서 목록 열기", "Open the list in the game"), |ui| self.hotkey(ui, Slot::Searches, 170.0));
+        hint(
+            ui,
+            t(
+                "보관함을 열고 목록에서 누르면 그 검색어로 찾습니다. 단축키를 정하면 목록 없이 바로 찾습니다.",
+                "With the stash open, click a search in the list to use it. A key uses it without the list.",
+            ),
+        );
+        self.problems(ui);
+        let (mut remove, mut raise) = (None, None);
+        for list in 0..self.draft.searches.len() {
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                let title = egui::TextEdit::singleline(&mut self.draft.searches[list].title)
+                    .id(Id::unique(("list", list)))
+                    .hint_text(t("목록 이름", "Name of the list"))
+                    .char_limit(60)
+                    .align(egui::Align2::LEFT_CENTER);
+                ui.add_sized([250.0, 28.0], title);
+                if ui.button(muted(t("목록 삭제", "Remove the list"))).clicked() {
+                    remove = Some((list, None));
+                }
+            });
+            for index in 0..self.draft.searches[list].entries.len() {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(index > 0, Button::new(muted("▲")).min_size(vec2(28.0, 28.0))).clicked() {
+                        raise = Some((list, index));
+                    }
+                    let text = &mut self.draft.searches[list].entries[index].text;
+                    let long = text.chars().count() > LONGEST_SEARCH;
+                    let mut field = egui::TextEdit::singleline(text)
+                        .id(Id::unique(("search", list, index)))
+                        .hint_text(t("단어 또는 정규식", "Words or a regular expression"))
+                        .align(egui::Align2::LEFT_CENTER);
+                    if long {
+                        field = field.text_color(ERROR);
+                    }
+                    ui.add_sized([410.0, 28.0], field);
+                    if close_button(ui) {
+                        remove = Some((list, Some(index)));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(34.0);
+                    let search = &mut self.draft.searches[list].entries[index];
+                    let name = egui::TextEdit::singleline(&mut search.name)
+                        .id(Id::unique(("name", list, index)))
+                        .hint_text(t("약칭 (목록에 보일 이름)", "Short name for the list"))
+                        .char_limit(60)
+                        .align(egui::Align2::LEFT_CENTER);
+                    ui.add_sized([234.0, 28.0], name);
+                    self.hotkey(ui, Slot::Search(list, index), 170.0);
+                });
+                let length = self.draft.searches[list].entries[index].text.chars().count();
+                if length > LONGEST_SEARCH {
+                    let text = t("게임 검색창에는 이 글자 수까지만 들어갑니다", "The search field of the game takes no more than this");
+                    ui.colored_label(ERROR, format!("{length} / {LONGEST_SEARCH} · {text}"));
+                }
+            }
+            ui.add_space(4.0);
+            if self.saved() < SEARCHES && ui.button(t("검색어 추가", "Add a search")).clicked() {
+                self.draft.searches[list].entries.push(Search::default());
+                (self.capturing, self.refused) = (None, None);
+            }
+        }
+        ui.add_space(8.0);
+        if self.saved() < SEARCHES && ui.button(t("목록 추가", "Add a list")).clicked() {
+            self.draft.searches.push(SearchList { title: String::new(), entries: vec![Search::default()] });
+        }
+        if let Some((list, index)) = raise {
+            self.draft.searches[list].entries.swap(index - 1, index);
+        }
+        match remove {
+            Some((list, Some(index))) => _ = self.draft.searches[list].entries.remove(index),
+            Some((list, None)) => _ = self.draft.searches.remove(list),
+            None => {}
+        }
+        if remove.is_some() || raise.is_some() {
+            (self.capturing, self.refused) = (None, None);
+        }
+    }
+
+    fn saved(&self) -> usize {
+        self.draft.searches.iter().map(|list| list.entries.len()).sum()
+    }
+
     /// Why a hotkey was refused or does not work.
     fn problems(&self, ui: &mut Ui) {
         if let Some(reason) = self.refused {
             ui.colored_label(ERROR, reason);
         }
-        let commands = self.page == Page::Chat;
-        for (position, (now, new)) in self.before.hotkeys().into_iter().zip(self.draft.hotkeys()).enumerate() {
-            // A key that was changed here has not been tried yet.
-            if let Some(key) = now
-                && now == new
-                && (position >= FIRST_COMMAND) == commands
-                && platform::hotkey_taken(position)
+        let first_search = FIRST_COMMAND + self.draft.commands.len();
+        for (position, key) in self.draft.hotkeys().into_iter().enumerate() {
+            let page = match position {
+                _ if position >= first_search || position == FIRST_COMMAND - 1 => Page::Searches,
+                _ if position >= FIRST_COMMAND => Page::Chat,
+                _ => Page::Hotkeys,
+            };
+            if let Some(key) = key
+                && page == self.page
+                && platform::hotkey_taken(key)
             {
                 let text = t("다른 프로그램이 쓰고 있어 작동하지 않습니다", "Used by another program, so it does not work");
                 ui.colored_label(ERROR, format!("{key}: {text}"));
@@ -533,7 +643,7 @@ impl Screen {
 
     fn hotkey(&mut self, ui: &mut Ui, slot: Slot, width: f32) {
         let waiting = self.capturing == Some(slot);
-        let text = match self.draft.hotkeys()[slot.position()] {
+        let text = match self.draft.hotkeys()[slot.position(&self.draft)] {
             _ if waiting => RichText::new(t("키를 누르세요…", "Press the keys…")).color(GOLD),
             Some(key) => RichText::new(key.to_string()),
             None => muted(t("키 없음", "no key")),
@@ -546,7 +656,7 @@ impl Screen {
 
     fn capture(&mut self, ui: &mut Ui) {
         let Some(slot) = self.capturing else { return };
-        let clear = matches!(slot, Slot::Command(_) | Slot::Tool(_)) && ui.input(|input| input.key_pressed(Key::Backspace));
+        let clear = !matches!(slot, Slot::Price | Slot::Toggle) && ui.input(|input| input.key_pressed(Key::Backspace));
         let key = match ui.input(|input| pressed(&input.events)) {
             _ if clear => None,
             None => return,
@@ -568,7 +678,7 @@ impl Screen {
             return;
         }
         let mut others = self.draft.hotkeys();
-        others.remove(slot.position());
+        others.remove(slot.position(&self.draft));
         if key.is_some() && others.contains(&key) {
             self.refused = Some(t("다른 기능에서 이미 쓰는 키입니다.", "Another function already uses this."));
             return;
@@ -578,6 +688,8 @@ impl Screen {
             (Slot::Toggle, Some(key)) => self.draft.toggle_key = key,
             (Slot::Tool(index), key) => self.draft.tool_keys[index] = key,
             (Slot::Command(index), key) => self.draft.commands[index].key = key,
+            (Slot::Searches, key) => self.draft.searches_key = key,
+            (Slot::Search(list, index), key) => self.draft.searches[list].entries[index].key = key,
             (_, None) => {}
         }
     }
@@ -622,6 +734,18 @@ mod tests {
         assert_eq!((screen.refused, screen.draft.commands[0].key), (None, None));
         screen.assign(Slot::Price, "F7".parse().ok(), false);
         assert_eq!(screen.draft.price_key.to_string(), "F7");
+
+        let list = |count| SearchList { title: String::new(), entries: vec![Search { text: "a".into(), ..Default::default() }; count] };
+        screen.draft.searches = vec![list(2), list(0), list(2)];
+        screen.assign(Slot::Search(2, 1), "F3".parse().ok(), false);
+        assert!(screen.refused.is_none());
+        assert_eq!(screen.draft.hotkeys()[Slot::Search(2, 1).position(&screen.draft)], "F3".parse().ok());
+        screen.assign(Slot::Search(0, 0), "F3".parse().ok(), false);
+        assert!(screen.refused.take().is_some());
+        screen.draft.searches[0].entries[0].text = " ".into();
+        let mut settings = Settings::default();
+        screen.apply(&mut settings);
+        assert_eq!(settings.searches.iter().map(|list| list.entries.len()).collect::<Vec<_>>(), [1, 2]);
     }
 
     #[test]
@@ -688,6 +812,9 @@ mod tests {
             screen.maps.poe2 = true;
             let marks = [("몬스터의 원소 저항 #%", Mark::Danger), ("고유 보스가 주는 피해 #% 증가", Mark::Warning)];
             screen.draft.map_marks = marks.map(|(key, mark)| (key.to_string(), mark)).into();
+            let search = |name: &str, text: &str, key: &str| Search { name: name.into(), text: text.into(), key: key.parse().ok() };
+            let entries = vec![search("RF는 못 도는 옵션", "\"!및.*감|재생|급회\"", "F3"), search("", &"가나다라|".repeat(60), "")];
+            screen.draft.searches = vec![SearchList { title: "지도 굴리기".into(), entries }];
             let mut styled = false;
             let mut draw = |ui: &mut Ui| {
                 if !std::mem::replace(&mut styled, true) {

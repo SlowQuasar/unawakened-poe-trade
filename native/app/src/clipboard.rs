@@ -58,7 +58,10 @@ fn copy(held: u16) -> Option<String> {
 
 /// Lets go of a hotkey that the user may still hold, so the game does not see it.
 pub fn release(hotkey: u16, modifiers: &[VIRTUAL_KEY]) {
-    let mut held = vec![key(VIRTUAL_KEY(hotkey), true)];
+    let mut held = Vec::new();
+    if hotkey != 0 {
+        held.push(key(VIRTUAL_KEY(hotkey), true));
+    }
     for modifier in modifiers {
         if unsafe { GetAsyncKeyState(modifier.0 as i32) } < 0 {
             held.push(key(*modifier, true));

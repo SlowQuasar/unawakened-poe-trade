@@ -37,7 +37,7 @@ pub fn save(name: &str, draw: &mut dyn FnMut(&mut egui::Ui), size: [usize; 2], s
     // The pointer wanders over the window, as when somebody uses it.
     let (mut layout, mut tessellate, mut paint) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
     let (mut last, mut painted) = (0, 0);
-    let frames = 300;
+    let frames = 60;
     let mut moved = vec![0; width * height];
     for n in 0..frames {
         let points = vec2(width as f32, height as f32) / scale;

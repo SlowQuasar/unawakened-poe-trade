@@ -2,13 +2,14 @@
 //! Everything here runs on one thread with a message loop; other threads talk to it by posting messages.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use core_types::Game;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
@@ -17,7 +18,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-use crate::settings::{self, COMMANDS, Hotkey, TOOLS, Tool, t};
+use crate::settings::{self, Hotkey, TOOLS, Tool, Typed, t};
 
 pub const OVERLAY_WIDTH: i32 = 460;
 
@@ -40,18 +41,22 @@ const WM_SHOW_OVERLAY: u32 = WM_APP + 2;
 const WM_HIDE_OVERLAY: u32 = WM_APP + 3;
 const WM_FOCUS_OVERLAY: u32 = WM_APP + 4;
 
-/// The ids up to here are positions in `Settings::hotkeys`.
-const HK_CLOSE: i32 = 60;
+/// The other ids are positions in `Settings::hotkeys`.
+const HK_CLOSE: i32 = 1000;
 const HK_PRICE: i32 = 0;
 const HK_SETTINGS: i32 = 1;
 const HK_TOOLS: i32 = 2;
-const HK_COMMANDS: i32 = HK_TOOLS + TOOLS.len() as i32;
+const HK_SEARCHES: i32 = HK_TOOLS + TOOLS.len() as i32;
+/// The commands, and after them the saved searches.
+const HK_TYPED: i32 = HK_SEARCHES + 1;
 /// Faster commands make the game disconnect with "too many actions".
 const COMMAND_PAUSE: Duration = Duration::from_millis(300);
 
 const WM_HOTKEYS: u32 = WM_APP + 5;
 /// The wheel turned while Ctrl was held.
 const WM_WHEEL: u32 = WM_APP + 6;
+/// A saved search was clicked.
+const WM_TYPE: u32 = WM_APP + 7;
 
 const MENU_AUTO: usize = 1;
 const MENU_POE1: usize = 2;
@@ -64,8 +69,10 @@ static CONTROL: AtomicIsize = AtomicIsize::new(0);
 /// The game window that was in front last.
 static GAME: AtomicIsize = AtomicIsize::new(0);
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
-/// One bit per hotkey that another program already owns.
-static TAKEN: AtomicU64 = AtomicU64::new(0);
+/// The window shows the saved searches instead of prices.
+static SEARCHES: AtomicBool = AtomicBool::new(false);
+/// Hotkeys that another program already owns.
+static TAKEN: Mutex<Vec<Hotkey>> = Mutex::new(Vec::new());
 
 struct State {
     events: Sender<Event>,
@@ -82,6 +89,8 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// The ids of the hotkeys in use.
+    static REGISTERED: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
 }
 
 fn hwnd(raw: &AtomicIsize) -> Option<HWND> {
@@ -104,9 +113,22 @@ pub fn overlay_visible() -> bool {
     OVERLAY_VISIBLE.load(Ordering::Acquire)
 }
 
-/// Whether another program owned this position of `Settings::hotkeys` when the game was last in front.
-pub fn hotkey_taken(position: usize) -> bool {
-    TAKEN.load(Ordering::Acquire) & 1 << position != 0
+pub fn showing_searches() -> bool {
+    SEARCHES.load(Ordering::Acquire)
+}
+
+/// Closes the list and types one of its searches, numbered through all lists.
+pub fn search_stash(position: usize) {
+    if let Some(control) = hwnd(&CONTROL) {
+        unsafe {
+            let _ = PostMessageW(Some(control), WM_TYPE, WPARAM(position), LPARAM(0));
+        }
+    }
+}
+
+/// Whether another program owned this key when the game was last in front.
+pub fn hotkey_taken(key: Hotkey) -> bool {
+    TAKEN.lock().unwrap().contains(&key)
 }
 
 /// Uses the hotkeys from the settings. Must follow every change, because a removed command shifts the others.
@@ -314,9 +336,9 @@ unsafe fn register_hotkeys(on: bool) {
     unsafe {
         let Some(control) = hwnd(&CONTROL) else { return };
         if on {
-            let mut taken = 0;
+            let mut taken = Vec::new();
             for (id, hotkey) in settings::with(|settings| settings.hotkeys()).into_iter().enumerate() {
-                let Some(Hotkey { ctrl, shift, alt, key }) = hotkey else { continue };
+                let Some(hotkey @ Hotkey { ctrl, shift, alt, key }) = hotkey else { continue };
                 let mut modifiers = MOD_NOREPEAT;
                 for (on, flag) in [(ctrl, MOD_CONTROL), (shift, MOD_SHIFT), (alt, MOD_ALT)] {
                     if on {
@@ -325,12 +347,14 @@ unsafe fn register_hotkeys(on: bool) {
                 }
                 if RegisterHotKey(Some(control), id as i32, modifiers, key.into()).is_err() {
                     eprintln!("hotkey {id} is already used by another program");
-                    taken |= 1 << id;
+                    taken.push(hotkey);
+                } else {
+                    REGISTERED.with_borrow_mut(|ids| ids.push(id as i32));
                 }
             }
-            TAKEN.store(taken, Ordering::Release);
+            *TAKEN.lock().unwrap() = taken;
         } else {
-            for id in 0..HK_COMMANDS + COMMANDS as i32 {
+            for id in REGISTERED.take() {
                 let _ = UnregisterHotKey(Some(control), id);
             }
         }
@@ -390,7 +414,11 @@ unsafe fn set_visible(state: &State, visible: bool) {
         if visible {
             let Some(area) = state.game_window.and_then(client_area) else { return };
             let scale = dpi_scale(overlay) * settings::current().zoom as f32 / 100.0;
-            let (x, y, width, height) = overlay_rect(area, state.cursor_at_press, scale);
+            let (x, y, width, height) = if showing_searches() {
+                list_rect(area, settings::with(crate::ui::search_list_size), scale)
+            } else {
+                overlay_rect(area, state.cursor_at_press, scale)
+            };
             let _ = SetWindowPos(
                 overlay,
                 Some(HWND_TOPMOST),
@@ -400,6 +428,8 @@ unsafe fn set_visible(state: &State, visible: bool) {
                 height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
+            // The size may be the same as before while the content is not.
+            let _ = InvalidateRect(Some(overlay), None, false);
             // Escape belongs to the overlay only while it is on screen.
             if !OVERLAY_VISIBLE.swap(true, Ordering::AcqRel) {
                 let _ = RegisterHotKey(Some(control), HK_CLOSE, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
@@ -473,6 +503,16 @@ fn overlay_rect(game: RECT, cursor: POINT, scale: f32) -> (i32, i32, i32, i32) {
     (x.clamp(game.left, game.right - width), game.top, width, height)
 }
 
+/// Beside the stash, a little below the top, and no higher than its content.
+fn list_rect(game: RECT, size: [f32; 2], scale: f32) -> (i32, i32, i32, i32) {
+    let (game_width, game_height) = (game.right - game.left, game.bottom - game.top);
+    let top = game_height / 8;
+    let width = ((size[0] * scale) as i32).min(game_width);
+    let height = ((size[1] * scale).ceil() as i32).min(game_height * 3 / 4);
+    let x = (game.left + game_height * 370 / 600).min(game.right - width);
+    (x, game.top + top, width, height)
+}
+
 unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
@@ -480,11 +520,11 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             WM_HOTKEY => on_hotkey(wparam.0 as i32),
             WM_SHOW_OVERLAY => STATE.with_borrow(|s| {
                 if let Some(state) = s && state.active.is_some() {
+                    SEARCHES.store(false, Ordering::Release);
                     set_visible(state, true);
                 }
             }),
             WM_HOTKEYS => {
-                TAKEN.store(0, Ordering::Release);
                 register_hotkeys(false);
                 STATE.with_borrow_mut(|s| s.as_mut().map(|state| watch_wheel(state)));
                 if STATE.with_borrow(|s| s.as_ref().is_some_and(|state| state.active.is_some())) {
@@ -492,6 +532,10 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 }
             }
             WM_WHEEL => change_tab(wparam.0 != 0, POINT { x: lparam.0 as i32, y: (lparam.0 >> 32) as i32 }),
+            WM_TYPE => {
+                close_overlay();
+                run_typed(settings::with(|settings| settings.commands.len()) + wparam.0);
+            }
             WM_HIDE_OVERLAY => close_overlay(),
             WM_FOCUS_OVERLAY if overlay_visible() => take_focus(),
             WM_TRAY if matches!(lparam.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP) => tray_menu(window),
@@ -516,7 +560,18 @@ unsafe fn close_overlay() {
     }
 }
 
-fn run_command(position: usize) {
+/// Opens the saved searches, or closes them again.
+unsafe fn toggle_searches() {
+    unsafe {
+        if overlay_visible() && showing_searches() {
+            return close_overlay();
+        }
+        SEARCHES.store(true, Ordering::Release);
+        STATE.with_borrow(|s| s.as_ref().map(|state| set_visible(state, true)));
+    }
+}
+
+fn run_typed(position: usize) {
     let ready = STATE.with_borrow_mut(|s| {
         let Some(state) = s else { return false };
         let ready = state.active.is_some() && state.last_command.is_none_or(|last| last.elapsed() > COMMAND_PAUSE);
@@ -525,9 +580,13 @@ fn run_command(position: usize) {
         }
         ready
     });
-    let command = settings::with(|settings| settings.commands.get(position).cloned());
-    if let (true, Some(command)) = (ready, command) {
-        crate::chat::run(&command.text, command.send, command.key.unwrap_or_default().key);
+    if !ready {
+        return;
+    }
+    match settings::with(|settings| settings.typed(position)) {
+        Some(Typed::Chat(command)) => crate::chat::run(&command.text, command.send, command.key.unwrap_or_default().key),
+        Some(Typed::Stash(search)) => crate::chat::search_stash(&search.text, search.key.unwrap_or_default().key),
+        None => {}
     }
 }
 
@@ -543,12 +602,13 @@ unsafe fn on_hotkey(id: i32) {
             HK_CLOSE => close_overlay(),
             // The price window closes by itself, because the game loses the focus.
             HK_SETTINGS => crate::window::open_settings(true),
-            id if (HK_TOOLS..HK_COMMANDS).contains(&id) => STATE.with_borrow(|s| {
+            id if (HK_TOOLS..HK_SEARCHES).contains(&id) => STATE.with_borrow(|s| {
                 let Some(state) = s else { return };
                 let Some((game, _)) = state.active else { return };
                 let _ = state.events.send(Event::Tool { game, tool: TOOLS[(id - HK_TOOLS) as usize] });
             }),
-            id if id >= HK_COMMANDS => run_command((id - HK_COMMANDS) as usize),
+            HK_SEARCHES => toggle_searches(),
+            id if id >= HK_TYPED => run_typed((id - HK_TYPED) as usize),
             _ => {}
         }
     }
@@ -637,6 +697,15 @@ mod tests {
         let (x, y) = (-1500, 700);
         let packed = (y as isize) << 32 | x as u32 as isize;
         assert_eq!((packed as i32, (packed >> 32) as i32), (x, y));
+    }
+
+    #[test]
+    fn the_list_is_beside_the_stash() {
+        assert_eq!(list_rect(GAME, [280.0, 200.0], 1.0), (100 + 666, 50 + 135, 280, 200));
+        // A long list scrolls instead of leaving the game window.
+        let small = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+        let (x, y, width, height) = list_rect(small, [280.0, 5000.0], 2.0);
+        assert!(x + width <= 800 && y + height <= 600);
     }
 
     #[test]
