@@ -319,8 +319,6 @@
     "quality": "퀄리티",
     "base_item": "베이스 아이템",
     "graph_7d": "최근 일주일",
-    "getting_price": "가격 확인 중 {0}",
-    "getting_price_from": "poe.ninja에서 불러오는 중…",
     "you_have": "가진 갯수",
     "stack": "스택",
     "legacy_bulk_xchg_msg": "이 아이템은 화폐 거래소에서 거래할 수 있습니다.",
