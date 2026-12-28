@@ -670,6 +670,54 @@ mod tests {
         assert!(matches!(jobs.make_contiguous(), [Job::Search { exchange: false }]));
     }
 
+    /// Also shows that no lock is taken twice.
+    #[test]
+    #[ignore = "one live request to poe.ninja"]
+    fn live_prices() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../renderer/public/data/ko");
+        let data = GameData::load(&folder).unwrap();
+        let name = data.by_ref("ITEM", "Sacrifice at Dawn").unwrap().name.to_string();
+        let text = format!("아이템 종류: 지도 조각\n아이템 희귀도: 일반\n{name}");
+        let item = item::parse(&text, Game::Poe1, &data).unwrap();
+        let worker = Worker {
+            view: Shared::default(),
+            ctx: Context::default(),
+            client: client(),
+            source: source(),
+            rates: RateCache::default(),
+            economy: EconomyCache::default(),
+            data: None,
+            tags: None,
+            jobs: std::sync::mpsc::channel().1,
+            pending: VecDeque::new(),
+        };
+        worker.refresh_prices();
+        worker.update(|view| {
+            (view.game, view.league) = (Some(Game::Poe1), Some("Standard".into()));
+            view.wanted = quotes::wanted(&item, &[], &data);
+        });
+        worker.refresh_prices();
+        let shown = || worker.view.lock().unwrap().prices.related.iter().filter(|related| related.chaos.is_some()).count();
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(50));
+            if shown() > 0 {
+                break;
+            }
+        }
+        // Most of these items have no price in Standard, so any will do.
+        assert!(shown() > 0);
+        // The next item uses the list that is already here, at once.
+        worker.update(|view| view.prices = Prices::default());
+        let start = Instant::now();
+        worker.refresh_prices();
+        println!("{} prices in {:?}", shown(), start.elapsed());
+        assert!(shown() > 0);
+        // Nothing is asked about a private league, and nothing old stays.
+        worker.update(|view| view.league = Some("Mine (PL1)".into()));
+        worker.refresh_prices();
+        assert_eq!(shown(), 0);
+    }
+
     #[test]
     fn lookups() {
         let open = |tool, game, english| page(tool, game, "Atziri's Foible", "item text", english);

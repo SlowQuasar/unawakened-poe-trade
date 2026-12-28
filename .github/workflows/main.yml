@@ -1,13 +1,14 @@
 name: Build
 
 # master push: build only (sanity check, artifacts kept 7 days)
-# tag push v*: build and publish a GitHub Release (+ latest.yml for auto-update)
+# tag push v3.*: build and publish a GitHub Release (+ latest.yml for auto-update)
+# From version 4 on the native version is the official one, see native.yml.
 on:
   push:
     branches:
       - 'master'
     tags:
-      - 'v*'
+      - 'v3.*'
     paths-ignore:
       - 'docs/**'
       - README.md

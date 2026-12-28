@@ -1,11 +1,14 @@
-name: Native test version
+name: Native version
 
 # tag push native-v*: build the native version and publish it as a pre-release.
 # Pre-releases are never "latest", so no installed version updates to them.
+# tag push v4 and later: the official release. It has the manifests of both versions, so that
+# installed Electron and native versions update to it.
 on:
   push:
     tags:
       - 'native-v*'
+      - 'v[4-9].*'
 
 permissions:
   contents: read
@@ -24,11 +27,11 @@ jobs:
       shell: pwsh
       run: |
         $version = (Select-String -Path native/app/Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
-        if ("native-v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag does not match version $version" }
+        if ($env:GITHUB_REF_NAME -notin "native-v$version", "v$version") { throw "The tag does not match version $version" }
         if (-not (Test-Path "release-notes/$env:GITHUB_REF_NAME.md")) { throw 'Write the Korean patch notes before tagging' }
     - run: cargo test --locked -p item -p trade
       working-directory: ./native
-    - run: node installer/package.mjs
+    - run: node installer/package.mjs ${{ startsWith(github.ref_name, 'v') && '--electron-update' || '' }}
       working-directory: ./native
       env:
         NSIS_DIR: C:\Program Files (x86)\NSIS
@@ -36,7 +39,19 @@ jobs:
       working-directory: ./native
       env:
         NSIS_DIR: C:\Program Files (x86)\NSIS
+    - name: Publish release
+      if: ${{ startsWith(github.ref_name, 'v') }}
+      shell: pwsh
+      run: |
+        Get-FileHash native/dist/*.exe -Algorithm SHA256 | Format-Table -AutoSize
+        foreach ($f in 'latest.yml', 'native.json') { if (-not (Test-Path "native/dist/$f")) { throw "$f missing" } }
+        $files = (Get-ChildItem native/dist -File).FullName
+        gh release create $env:GITHUB_REF_NAME @files --latest --verify-tag --title $env:GITHUB_REF_NAME --notes-file "release-notes/$env:GITHUB_REF_NAME.md"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     - name: Publish pre-release
+      if: ${{ startsWith(github.ref_name, 'native-v') }}
       shell: pwsh
       run: |
         Get-FileHash native/dist/*.exe -Algorithm SHA256 | Format-Table -AutoSize
