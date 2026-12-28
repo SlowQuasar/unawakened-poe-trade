@@ -1,0 +1,107 @@
+alt	변화의 오브
+fusing	연결의 오브
+alch	연금술의 오브
+chaos	카오스 오브
+gcp	세공사의 프리즘
+exalted	엑잘티드 오브
+chrome	색채의 오브
+jewellers	쥬얼러 오브
+engineers	기술자의 오브
+infused-engineers-orb	주입된 기술자의 오브
+chance	기회의 오브
+chisel	지도제작자의 끌
+scour	정제의 오브
+blessed	축복의 오브
+regret	후회의 오브
+regal	제왕의 오브
+divine	신성한 오브
+vaal	바알 오브
+annul	소멸의 오브
+orb-of-binding	속박의 오브
+ancient-orb	고대의 오브
+orb-of-horizons	지평의 오브
+harbingers-orb	선구자의 오브
+fracturing-orb	분열의 오브
+wisdom	감정 주문서
+portal	포탈 주문서
+scrap	방어구 장인의 고철
+whetstone	대장장이의 숫돌
+bauble	유리직공의 방울
+transmute	진화의 오브
+aug	확장의 오브
+mirror	칼란드라의 거울
+eternal	영원의 오브
+rogues-marker	도둑의 증표
+tempering-orb	단조 오브
+tailoring-orb	재단 오브
+orb-of-unmaking	취소의 오브
+flesh-of-xesht	제쉬트의 육체
+veiled-chaos-orb	장막의 카오스 오브
+veiled-exalted-orb	장막의 엑잘티드 오브
+enkindling-orb	자극의 오브
+instilling-orb	주입의 오브
+sacred-orb	성스러운 오브
+stacked-deck	카드 묶음
+primordial-exalted-orb	Primordial Exalted Orb
+frayed-thread	해진 실낱
+dead-mans-sulphur	망자의 유황
+shapers-exalted-orb	쉐이퍼의 엑잘티드 오브
+elders-exalted-orb	엘더의 엑잘티드 오브
+originators-exalted-orb	Originator's Exalted Orb
+crusaders-exalted-orb	십자군의 엑잘티드 오브
+redeemers-exalted-orb	대속자의 엑잘티드 오브
+hunters-exalted-orb	사냥꾼의 엑잘티드 오브
+warlords-exalted-orb	전쟁군주의 엑잘티드 오브
+awakeners-orb	각성자의 오브
+mavens-orb	지배의 오브
+orb-of-remembrance	추모의 오브
+orb-of-unravelling	해결의 오브
+orb-of-intention	의도의 오브
+eldritch-chaos-orb	섬뜩한 카오스 오브
+eldritch-exalted-orb	섬뜩한 엑잘티드 오브
+eldritch-orb-of-annulment	섬뜩한 소멸의 오브
+lesser-eldritch-ember	하급 섬뜩한 불씨
+greater-eldritch-ember	상급 섬뜩한 불씨
+grand-eldritch-ember	우수한 섬뜩한 불씨
+exceptional-eldritch-ember	특출난 섬뜩한 불씨
+lesser-eldritch-ichor	하급 섬뜩한 영액
+greater-eldritch-ichor	상급 섬뜩한 영액
+grand-eldritch-ichor	우수한 섬뜩한 영액
+exceptional-eldritch-ichor	특출난 섬뜩한 영액
+orb-of-conflict	갈등의 오브
+tainted-chromatic-orb	더럽혀진 색채의 오브
+tainted-orb-of-fusing	더럽혀진 연결의 오브
+tainted-jewellers-orb	더럽혀진 쥬얼러 오브
+tainted-chaos-orb	더럽혀진 카오스 오브
+tainted-exalted-orb	더럽혀진 엑잘티드 오브
+tainted-mythic-orb	더럽혀진 신화 오브
+tainted-armourers-scrap	더럽혀진 방어구 장인의 고철
+tainted-blacksmiths-whetstone	더럽혀진 대장장이의 숫돌
+tainted-divine-teardrop	더럽혀진 신성한 눈물방울
+tainted-divine-orb	폭발성 바알 오브
+wild-lifeforce	야생 생기 결정
+vivid-lifeforce	혈기 생기 결정
+primal-lifeforce	원시 생기 결정
+sacred-lifeforce	신성한 생기 결정
+sandswept-lifeforce	앙심의 결정체
+cluster-fog	굴절하는 안개
+hinekoras-lock	히네코라의 머리카락
+mavens-chisel-of-procurement	조달의 메이븐의 끌
+mavens-chisel-of-proliferation	확산의 메이븐의 끌
+mavens-chisel-of-divination	점술의 메이븐의 끌
+mavens-chisel-of-threads	실낱의 메이븐의 끌
+mavens-chisel-of-avarice	탐욕의 메이븐의 끌
+reflecting-mist	투영하는 안개
+soul-core-of-intellect	지능의 영혼 핵
+soul-core-of-might	완력의 영혼 핵
+soul-core-of-finesse	수완의 영혼 핵
+soul-core-of-instability	불안정의 영혼 핵
+transmutation-shard	진화의 파편
+alteration-shard	변화의 파편
+alchemy-shard	연금술의 파편
+chaos-shard	카오스 파편
+regal-shard	제왕의 파편
+exalted-shard	엑잘티드 파편
+annulment-shard	소멸의 파편
+fracturing-shard	분열의 파편
+mirror-shard	거울 파편

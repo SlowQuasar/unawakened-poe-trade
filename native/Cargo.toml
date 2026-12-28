@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["app", "crates/core", "crates/item", "crates/trade"]
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Painting is the only heavy work in this crate.
+[profile.release.package.unawakened-native]
+opt-level = 3
+
+# Quick local builds: `cargo build --profile fast`
+[profile.fast]
+inherits = "release"
+opt-level = 1
+lto = "off"
+codegen-units = 16
+incremental = true
+strip = false

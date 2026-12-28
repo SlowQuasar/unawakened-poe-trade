@@ -1,0 +1,70 @@
+name: Native version
+
+# master push: test and build only.
+# tag push native-v*: build the native version and publish it as a pre-release.
+# Pre-releases are never "latest", so no installed version updates to them.
+# tag push v<year>.<month>.<number>, such as v2026.12.1: the official release. It has the manifests of both versions, so that
+# installed Electron and native versions update to it.
+on:
+  push:
+    branches:
+      - 'master'
+    tags:
+      - 'native-v*'
+      - 'v20[0-9][0-9].*'
+    # Counts for master only, never for tags.
+    paths-ignore:
+      - '*.md'
+      - 'release-notes/**'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    permissions:
+      contents: write  # needed only to publish the release
+    steps:
+    - uses: actions/checkout@v6
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 24
+    - name: Check version and notes
+      if: ${{ github.ref_type == 'tag' }}
+      shell: pwsh
+      run: |
+        $version = (Select-String -Path native/app/Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+        if ($env:GITHUB_REF_NAME -notin "native-v$version", "v$version") { throw "The tag does not match version $version" }
+        if (-not (Test-Path "release-notes/$env:GITHUB_REF_NAME.md")) { throw 'Write the Korean patch notes before tagging' }
+    - run: cargo test --locked -p item -p trade
+      working-directory: ./native
+    - run: node installer/package.mjs ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && '--electron-update' || '' }}
+      working-directory: ./native
+      env:
+        NSIS_DIR: C:\Program Files (x86)\NSIS
+    - run: node installer/test.mjs
+      working-directory: ./native
+      env:
+        NSIS_DIR: C:\Program Files (x86)\NSIS
+    - name: Publish release
+      if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
+      shell: pwsh
+      run: |
+        Get-FileHash native/dist/*.exe -Algorithm SHA256 | Format-Table -AutoSize
+        foreach ($f in 'latest.yml', 'native.json') { if (-not (Test-Path "native/dist/$f")) { throw "$f missing" } }
+        $files = (Get-ChildItem native/dist -File).FullName
+        gh release create $env:GITHUB_REF_NAME @files --latest --verify-tag --title $env:GITHUB_REF_NAME --notes-file "release-notes/$env:GITHUB_REF_NAME.md"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    - name: Publish pre-release
+      if: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'native-v') }}
+      shell: pwsh
+      run: |
+        Get-FileHash native/dist/*.exe -Algorithm SHA256 | Format-Table -AutoSize
+        $files = (Get-ChildItem native/dist/*.exe).FullName
+        gh release create $env:GITHUB_REF_NAME @files --prerelease --latest=false --verify-tag --title "네이티브 테스트 버전 $($env:GITHUB_REF_NAME -replace '^native-v')" --notes-file "release-notes/$env:GITHUB_REF_NAME.md"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

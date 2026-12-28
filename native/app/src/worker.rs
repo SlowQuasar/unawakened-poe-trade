@@ -1,0 +1,794 @@
+//! The slow work: copying, parsing and searching. One thread, so requests never overlap.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use core_types::Game;
+use egui::Context;
+use item::{GameData, ParsedItem, Rarity, StatData};
+use trade::{Client, Economy, Listing, Offer};
+
+use crate::filters::Filters;
+use crate::platform::{self, Event};
+use crate::quotes::{self, Prediction, Prices, Wanted};
+use crate::settings::{self, Tool, t};
+
+#[derive(Default)]
+pub enum Search {
+    #[default]
+    Idle,
+    Running,
+    Done {
+        total: u64,
+        /// Address of the same search on the trade site.
+        page: String,
+        listings: Vec<Listing>,
+    },
+    /// Currency exchange offers, grouped by currency, the best price first.
+    Offers(Vec<Offer>),
+    Failed(String),
+}
+
+#[derive(Default)]
+pub struct View {
+    pub game: Option<Game>,
+    pub leagues: Vec<String>,
+    pub league: Option<String>,
+    pub item: Option<ParsedItem>,
+    pub filters: Option<Filters>,
+    /// Changes with every item, so the UI can drop what belonged to the last one.
+    pub revision: u64,
+    pub search: Search,
+    pub notice: Option<String>,
+    /// Uniques an unidentified one could be, by shown and English name.
+    pub candidates: Vec<(String, String)>,
+    pub rates: Option<Rates>,
+    /// What poe.ninja is asked about the item, and what it says.
+    pub wanted: Wanted,
+    pub prices: Prices,
+    pub prediction: Option<Prediction>,
+}
+
+impl View {
+    fn forget_prices(&mut self) {
+        (self.wanted, self.prices, self.prediction) = Default::default();
+    }
+}
+
+/// How many of each currency buy one divine orb.
+pub struct Rates {
+    pub league: String,
+    pub values: Vec<(&'static str, f64)>,
+}
+
+/// poe.ninja updates about this often.
+const RATES_AGE: Duration = Duration::from_secs(31 * 60);
+const RATES_RETRY: Duration = Duration::from_secs(4 * 60);
+
+/// When each league was last asked for, and what came back.
+type RateCache = Arc<Mutex<HashMap<(Game, String), (Instant, Option<Vec<(&'static str, f64)>>)>>>;
+
+/// The price list of the league in use, when it was asked for, and what came back.
+type EconomyCache = Arc<Mutex<Option<(String, Instant, Option<Arc<Economy>>)>>>;
+
+pub type Shared = Arc<Mutex<View>>;
+
+/// The leagues of both games by `Settings::league_key`, for the settings window. None: could not be had.
+static LEAGUES: Mutex<BTreeMap<String, Option<Vec<String>>>> = Mutex::new(BTreeMap::new());
+
+pub fn known_leagues(key: &str) -> Option<Option<Vec<String>>> {
+    LEAGUES.lock().unwrap().get(key).cloned()
+}
+
+pub enum Job {
+    /// The settings window wants to offer the leagues of both games.
+    Leagues,
+    Platform(Event),
+    /// Search again, for example after another league was picked.
+    /// Currency goes to the exchange if `exchange` is set, otherwise to the item listings.
+    Search { exchange: bool },
+    /// The language or the trade site was changed in the settings.
+    Reload,
+    /// The user recognised an unidentified unique, given by its English name.
+    Identify(String),
+    /// Item text from somewhere else than the game.
+    Paste(String),
+}
+
+struct Worker {
+    view: Shared,
+    ctx: Context,
+    client: Client,
+    /// The language and the site that `client` and the data belong to.
+    source: (bool, bool, String),
+    rates: RateCache,
+    economy: EconomyCache,
+    data: Option<(Game, GameData, StatData)>,
+    /// Exchange tags by item name, fetched when the first stackable item is checked.
+    tags: Option<HashMap<Box<str>, Box<str>>>,
+    jobs: Receiver<Job>,
+    pending: VecDeque<Job>,
+}
+
+pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
+    std::thread::Builder::new()
+        .name("worker".into())
+        .spawn(move || {
+            let mut worker = Worker {
+                view,
+                ctx,
+                client: client(),
+                source: source(),
+                rates: RateCache::default(),
+                economy: EconomyCache::default(),
+                data: None,
+                tags: None,
+                jobs,
+                pending: VecDeque::new(),
+            };
+            while let Some(job) = worker.next_job() {
+                match job {
+                    Job::Platform(Event::GameChanged(game)) => worker.change_game(game),
+                    Job::Platform(Event::PriceCheck { game, held }) => worker.price_check(game, held),
+                    Job::Platform(Event::Tool { game, tool }) => worker.look_up(game, tool),
+                    Job::Platform(Event::Hidden) => worker.update(|view| {
+                        view.forget_prices();
+                        view.item = None;
+                        view.filters = None;
+                        view.candidates.clear();
+                        view.search = Search::Idle;
+                        view.revision += 1;
+                    }),
+                    Job::Search { exchange } => worker.search(exchange),
+                    Job::Reload => worker.reload(),
+                    Job::Leagues => worker.list_leagues(),
+                    Job::Identify(name) => worker.identify(&name),
+                    Job::Paste(text) => worker.check_text(text),
+                }
+            }
+        })
+        .expect("cannot start the worker thread");
+}
+
+fn source() -> (bool, bool, String) {
+    let settings = settings::current();
+    (settings.english, settings.global(), settings.private_league)
+}
+
+fn client() -> Client {
+    let settings = settings::current();
+    Client::new(settings.host(), settings.lang()).expect("cannot start the trade client")
+}
+
+/// The current challenge league comes before the permanent ones.
+pub fn default_league(leagues: &[String]) -> Option<String> {
+    let permanent = |id: &str| {
+        id == "Standard" || id == "Hardcore" || id.starts_with("HC ") || id.contains("Ruthless") || id.contains("(PL") || id.starts_with("Hardcore ")
+    };
+    leagues.iter().find(|id| !permanent(id)).or(leagues.first()).cloned()
+}
+
+/// Drops queued work that later work makes pointless. Requests are scarce, so only the newest item is priced.
+fn drop_stale(pending: &mut VecDeque<Job>) {
+    let mut later_game = false;
+    let mut later_item = false;
+    let mut later_search = false;
+    let mut later_reload = false;
+    let mut later_tool = false;
+    let mut later_leagues = false;
+    let mut kept = VecDeque::new();
+    while let Some(job) = pending.pop_back() {
+        let keep = match job {
+            Job::Platform(Event::GameChanged(_)) => !std::mem::replace(&mut later_game, true),
+            Job::Platform(Event::PriceCheck { .. } | Event::Hidden) | Job::Paste(_) => {
+                !std::mem::replace(&mut later_item, true) && !later_game
+            }
+            Job::Search { .. } | Job::Identify(_) => !std::mem::replace(&mut later_search, true),
+            Job::Platform(Event::Tool { .. }) => !std::mem::replace(&mut later_tool, true),
+            Job::Reload => !std::mem::replace(&mut later_reload, true),
+            Job::Leagues => !std::mem::replace(&mut later_leagues, true),
+        };
+        if keep {
+            kept.push_front(job);
+        }
+    }
+    // The button was pressed for the item that is about to be replaced.
+    if later_item || later_game {
+        kept.retain(|job| !matches!(job, Job::Search { .. } | Job::Identify(_)));
+    }
+    *pending = kept;
+}
+
+fn explain(error: &trade::Error) -> String {
+    match error {
+        trade::Error::RateLimited { wait } => {
+            let seconds = wait.as_secs_f32().ceil();
+            match t("ko", "en") {
+                "en" => format!("Request limit reached. Try again in {seconds} s."),
+                _ => format!("요청 한도에 도달했습니다. {seconds}초 뒤에 다시 시도하세요."),
+            }
+        }
+        trade::Error::Http { status, message } => {
+            format!("{} {status}: {message}", t("거래소 오류", "Trade site error"))
+        }
+        trade::Error::Network(message) => {
+            format!("{}: {message}", t("거래소에 연결하지 못했습니다", "Cannot reach the trade site"))
+        }
+        trade::Error::Parse(message) => {
+            format!("{}: {message}", t("거래소 응답을 읽지 못했습니다", "Cannot read the trade site's answer"))
+        }
+    }
+}
+
+/// What the exchange is asked to be paid in, in the order shown.
+fn payments(game: Game, tag: &str) -> Vec<&'static str> {
+    let all: &[&str] = match game {
+        Game::Poe1 => &["divine", "chaos"],
+        Game::Poe2 => &["divine", "exalted", "chaos"],
+    };
+    all.iter().copied().filter(|have| *have != tag).collect()
+}
+
+/// The page a lookup opens.
+fn page(tool: Tool, game: Game, name: &str, text: &str, english: bool) -> String {
+    /// Browsers are started with at most about this much.
+    const LONGEST: usize = 2000;
+    let poe1 = game == Game::Poe1;
+    match tool {
+        Tool::Craft => {
+            let plain = format!("https://craftofexile.com/?game={}", if poe1 { "poe1" } else { "poe2" });
+            let full = format!("{plain}&eimport={}", trade::encode(text));
+            // Korean items are too long. The text is on the clipboard and can be pasted there.
+            if full.len() > LONGEST { plain } else { full }
+        }
+        Tool::Database => {
+            let site = if poe1 { "poedb.tw" } else { "poe2db.tw" };
+            let slug = trade::encode(&name.replace('\'', "").replace(' ', "_"));
+            format!("https://{site}/{}/{slug}", if english { "us" } else { "kr" })
+        }
+        Tool::Wiki | Tool::Similar => {
+            let site = if poe1 { "www.poewiki.net" } else { "www.poe2wiki.net" };
+            format!("https://{site}/wiki/{}", trade::encode(&name.replace(' ', "_")))
+        }
+    }
+}
+
+/// Keeps the ten best offers of each currency. They arrive sorted.
+fn best_offers(mut offers: Vec<Offer>) -> Vec<Offer> {
+    let mut counts = HashMap::new();
+    offers.retain(|offer| {
+        let count = counts.entry(offer.have_currency.clone()).or_insert(0);
+        *count += 1;
+        *count <= 10
+    });
+    offers
+}
+
+impl Worker {
+    fn next_job(&mut self) -> Option<Job> {
+        if self.pending.is_empty() {
+            self.pending.push_back(self.jobs.recv().ok()?);
+        }
+        self.pending.extend(self.jobs.try_iter());
+        drop_stale(&mut self.pending);
+        self.pending.pop_front()
+    }
+
+    /// Whether a job arrived that replaces the current search.
+    fn superseded(&mut self) -> bool {
+        self.pending.extend(self.jobs.try_iter());
+        // Lookups and the settings leave the item as it is, so the search goes on.
+        self.pending.iter().any(|job| !matches!(job, Job::Platform(Event::Tool { .. }) | Job::Leagues))
+    }
+
+    fn update(&self, change: impl FnOnce(&mut View)) {
+        change(&mut self.view.lock().unwrap());
+        self.ctx.request_repaint();
+    }
+
+    /// Follows the settings. Does nothing, and sends nothing, when they are the same as before.
+    fn reload(&mut self) {
+        if self.source == source() {
+            // Another league may have been picked in the settings.
+            let settings = settings::current();
+            self.update(|view| {
+                let Some(picked) = view.game.and_then(|game| settings.leagues.get(&settings.league_key(game))) else { return };
+                if view.leagues.contains(picked) {
+                    view.league = Some(picked.clone());
+                }
+            });
+            return;
+        }
+        self.source = source();
+        self.client = client();
+        let game = self.view.lock().unwrap().game;
+        if let Some(game) = game {
+            self.change_game(game);
+        }
+    }
+
+    fn change_game(&mut self, game: Game) {
+        // Free the other game's data before loading, so both are never in memory.
+        self.data = None;
+        self.tags = None;
+        *self.economy.lock().unwrap() = None;
+        self.update(|view| {
+            *view = View {
+                game: Some(game),
+                revision: view.revision + 1,
+                ..Default::default()
+            };
+        });
+        let set = crate::data::set(game, settings::current().english);
+        match GameData::open(&set).and_then(|data| Ok((game, data, StatData::open(&set)?))) {
+            Ok(data) => self.data = Some(data),
+            Err(error) => {
+                self.update(|view| view.notice = Some(format!("{}: {error}", t("데이터를 읽지 못했습니다", "Cannot read the data"))));
+                return;
+            }
+        }
+        self.load_leagues(game);
+    }
+
+    fn list_leagues(&mut self) {
+        // The client asks the site of the saved settings.
+        self.reload();
+        for game in [Game::Poe1, Game::Poe2] {
+            let key = settings::current().league_key(game);
+            if known_leagues(&key).flatten().is_none() {
+                let ids = self.client.leagues(game).ok().map(|leagues| leagues.into_iter().map(|league| league.id).collect());
+                LEAGUES.lock().unwrap().insert(key, ids);
+                crate::window::redraw_settings();
+            }
+        }
+    }
+
+    fn load_leagues(&mut self, game: Game) {
+        match self.client.leagues(game) {
+            Ok(leagues) => {
+                let settings = settings::current();
+                let mut leagues: Vec<String> = leagues.into_iter().map(|league| league.id).collect();
+                LEAGUES.lock().unwrap().insert(settings.league_key(game), Some(leagues.clone()));
+                if !settings.private_league.is_empty() && !leagues.contains(&settings.private_league) {
+                    leagues.push(settings.private_league.clone());
+                }
+                let last = settings.leagues.get(&settings.league_key(game)).filter(|last| leagues.contains(last));
+                let league = last.cloned().or_else(|| default_league(&leagues));
+                self.update(|view| {
+                    view.league = league;
+                    view.leagues = leagues;
+                });
+            }
+            Err(error) => self.update(|view| view.notice = Some(format!("{}: {}", t("리그 목록을 받지 못했습니다", "Cannot get the leagues"), explain(&error)))),
+        }
+    }
+
+    /// `held` is the key of the hotkey.
+    fn price_check(&mut self, game: Game, held: u16) {
+        self.reload();
+        if self.data.as_ref().is_none_or(|(loaded, ..)| *loaded != game) {
+            return;
+        }
+        let Some(text) = crate::clipboard::copy_item(held) else { return };
+        self.check_text(text);
+    }
+
+    fn check_text(&mut self, text: String) {
+        if item::item_language(&text) != Some(settings::current().lang()) {
+            self.update(|view| {
+                (view.item, view.filters, view.search) = (None, None, Search::Idle);
+                view.candidates.clear();
+                view.forget_prices();
+                view.revision += 1;
+                view.notice = Some(
+                    t(
+                        "게임이 영어로 되어 있습니다. 설정에서 언어를 English로 바꾸세요.",
+                        "The game is in Korean. Change the language to 한국어 in the settings.",
+                    )
+                    .into(),
+                );
+            });
+            platform::show_overlay();
+            return;
+        }
+        let Some((game, data, stats)) = &self.data else { return };
+        let mut candidates = Vec::new();
+        let parsed = item::parse(&text, *game, data).map(|mut item| {
+            if item.rarity == Some(Rarity::Unique) && item.unidentified {
+                match data.uniques_of(&item.ref_name)[..] {
+                    [only] => item.name_unique(only),
+                    ref several => candidates = several.iter().map(|r| (r.name.to_string(), r.ref_name.to_string())).collect(),
+                }
+            }
+            // With several, the search waits until the user picks one.
+            let filters = candidates.is_empty().then(|| {
+                let lines = item::match_stats(&item, stats);
+                let wanted = quotes::wanted(&item, &lines, data);
+                (Filters::new(&item, lines), wanted)
+            });
+            (item, filters)
+        });
+        let search = parsed.as_ref().is_ok_and(|(_, filters)| filters.as_ref().is_some_and(|(filters, _)| filters.auto_search()));
+        let estimate = parsed.as_ref().is_ok_and(|(item, _)| quotes::can_estimate(item));
+        self.update(|view| {
+            view.revision += 1;
+            view.search = if search { Search::Running } else { Search::Idle };
+            view.candidates = candidates;
+            view.forget_prices();
+            match parsed {
+                Ok((item, filters)) => {
+                    view.item = Some(item);
+                    (view.filters, view.wanted) = filters.map_or_else(Default::default, |(filters, wanted)| (Some(filters), wanted));
+                    view.notice = None;
+                }
+                Err(error) => {
+                    view.item = None;
+                    view.filters = None;
+                    view.notice = Some(format!("{}: {error:?}", t("아이템을 해석하지 못했습니다", "Cannot read the item")));
+                }
+            }
+        });
+        platform::show_overlay();
+        self.refresh_rates();
+        self.refresh_prices();
+        if estimate {
+            self.estimate(text);
+        }
+        if search {
+            self.search(true);
+        }
+    }
+
+    fn identify(&mut self, name: &str) {
+        let Some((_, data, stats)) = &self.data else { return };
+        let mut search = false;
+        self.update(|view| {
+            let Some(item) = &mut view.item else { return };
+            let Some(unique) = data.uniques_of(&item.ref_name).into_iter().find(|unique| &*unique.ref_name == name) else {
+                return;
+            };
+            item.name_unique(unique);
+            let lines = item::match_stats(item, stats);
+            view.wanted = quotes::wanted(item, &lines, data);
+            let filters = Filters::new(item, lines);
+            search = filters.auto_search();
+            view.filters = Some(filters);
+            view.candidates.clear();
+            view.search = if search { Search::Running } else { Search::Idle };
+            view.revision += 1;
+        });
+        self.refresh_prices();
+        if search {
+            self.search(true);
+        }
+    }
+
+    /// Private leagues have no prices on other sites, and their names are nobody else's business.
+    fn public_league(&self) -> Option<(Game, String)> {
+        let view = self.view.lock().unwrap();
+        let (game, league) = (view.game?, view.league.clone()?);
+        let private = league.contains("(PL") || settings::with(|settings| settings.private_league == league);
+        (!private).then_some((game, league))
+    }
+
+    /// Shows what poe.ninja knows about the item. Works like `refresh_rates`; there is no such list for PoE2.
+    fn refresh_prices(&self) {
+        let league = match self.public_league() {
+            Some((Game::Poe1, league)) if !self.view.lock().unwrap().wanted.is_empty() => league,
+            _ => return self.update(|view| view.prices = Prices::default()),
+        };
+        let (view, ctx) = (self.view.clone(), self.ctx.clone());
+        let show = move |league: &str, economy: &Economy| {
+            let (wanted, revision) = {
+                let view = view.lock().unwrap();
+                (view.wanted.clone(), view.revision)
+            };
+            let prices = wanted.prices(economy);
+            let mut view = view.lock().unwrap();
+            if view.revision == revision && view.league.as_deref() == Some(league) {
+                view.prices = prices;
+                ctx.request_repaint();
+            }
+        };
+        let mut cache = self.economy.lock().unwrap();
+        let known = cache.take().filter(|(known, ..)| *known == league);
+        let fresh = known.as_ref().is_some_and(|(_, asked, list)| {
+            asked.elapsed() < if list.is_some() { RATES_AGE } else { RATES_RETRY }
+        });
+        let list = known.as_ref().and_then(|(.., list)| list.clone());
+        *cache = if fresh { known } else { Some((league.clone(), Instant::now(), list.clone())) };
+        drop(cache);
+        match list {
+            Some(list) => show(&league, &list),
+            // Prices of another league would mislead.
+            None => self.update(|view| view.prices = Prices::default()),
+        }
+        if !fresh {
+            let cache = self.economy.clone();
+            std::thread::spawn(move || match Economy::fetch(&league) {
+                Ok(list) => {
+                    let list = Arc::new(list);
+                    let mut cache = cache.lock().unwrap();
+                    // The user may have changed the league or the game meanwhile.
+                    if cache.as_ref().is_some_and(|(wanted, ..)| *wanted == league) {
+                        *cache = Some((league.clone(), Instant::now(), Some(list.clone())));
+                        drop(cache);
+                        show(&league, &list);
+                    }
+                }
+                Err(error) => eprintln!("no price list: {error:?}"),
+            });
+        }
+    }
+
+    /// Asks poeprices.info, if the user wants that. On its own thread as well.
+    fn estimate(&self, text: String) {
+        let wanted = settings::with(|settings| settings.prediction && settings.english);
+        let Some((_, league)) = self.public_league().filter(|_| wanted) else { return };
+        let (view, ctx) = (self.view.clone(), self.ctx.clone());
+        let revision = self.view.lock().unwrap().revision;
+        std::thread::spawn(move || {
+            let answer = trade::estimate(&text, &league).map_err(|error| match error {
+                trade::Error::Parse(message) if !message.is_empty() => message,
+                _ => "poeprices.info does not answer".into(),
+            });
+            let mut view = view.lock().unwrap();
+            if view.revision == revision {
+                view.prediction = Some(answer);
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Opens a page about the item under the cursor, or finds it in the stash.
+    fn look_up(&mut self, game: Game, tool: Tool) {
+        self.reload();
+        let Some((loaded, data, _)) = &self.data else { return };
+        let position = settings::TOOLS.iter().position(|known| *known == tool).unwrap_or_default();
+        let held = settings::with(|settings| settings.tool_keys[position]).unwrap_or_default().key;
+        let Some(text) = crate::clipboard::copy_item(held).filter(|_| *loaded == game) else { return };
+        let Ok(item) = item::parse(&text, game, data) else { return };
+        match tool {
+            Tool::Similar => {
+                let unique = item.rarity == Some(Rarity::Unique) && !item.unidentified;
+                let name = if unique { &item.name } else { &item.base_type };
+                // Quotes make the game look for the whole name.
+                crate::chat::search_stash(&format!("\"{name}\""), held);
+            }
+            _ => platform::open_page(&page(tool, game, &item.ref_name, &text, settings::current().english)),
+        }
+    }
+
+    /// Shows what a divine orb is worth. On its own thread, so a slow site never delays a price check.
+    fn refresh_rates(&self) {
+        let Some((game, league)) = self.public_league() else { return };
+        let key = (game, league.clone());
+        let fetch = {
+            let mut cache = self.rates.lock().unwrap();
+            let fresh = cache.get(&key).is_some_and(|(asked, values)| {
+                asked.elapsed() < if values.is_some() { RATES_AGE } else { RATES_RETRY }
+            });
+            if !fresh {
+                // Old values stay until the new ones arrive.
+                let old = cache.remove(&key).and_then(|(_, values)| values);
+                cache.insert(key.clone(), (Instant::now(), old));
+            }
+            !fresh
+        };
+        let (view, ctx, cache) = (self.view.clone(), self.ctx.clone(), self.rates.clone());
+        let show = move || {
+            let Some(values) = cache.lock().unwrap().get(&key).and_then(|(_, values)| values.clone()) else { return };
+            let mut view = view.lock().unwrap();
+            if view.game == Some(key.0) {
+                view.rates = Some(Rates { league: key.1.clone(), values });
+                ctx.request_repaint();
+            }
+        };
+        show();
+        if fetch {
+            let cache = self.rates.clone();
+            std::thread::spawn(move || match trade::divine_rates(game, &league) {
+                Ok(values) => {
+                    cache.lock().unwrap().insert((game, league), (Instant::now(), Some(values)));
+                    show();
+                }
+                Err(error) => eprintln!("no currency rates: {error:?}"),
+            });
+        }
+    }
+
+    /// The exchange tag of a currency. Any failure means the normal search is used for this item.
+    fn tag(&mut self, game: Game, name: &str) -> Option<Box<str>> {
+        if self.tags.is_none() {
+            let items = self.client.static_items(game).ok()?;
+            self.tags = Some(items.into_iter().map(|item| (item.text.into(), item.id.into())).collect());
+        }
+        self.tags.as_ref()?.get(name).cloned()
+    }
+
+    fn search(&mut self, exchange: bool) {
+        let (game, league, query, stackable) = {
+            let view = self.view.lock().unwrap();
+            let (Some(game), Some(filters)) = (view.game, &view.filters) else { return };
+            let stackable = view.item.as_ref().is_some_and(|item| item.stack_size.is_some());
+            (game, view.league.clone(), filters.query(), stackable)
+        };
+        let league = match league {
+            Some(league) => league,
+            // The first attempt may have failed while offline.
+            None => {
+                self.load_leagues(game);
+                match self.view.lock().unwrap().league.clone() {
+                    Some(league) => league,
+                    None => {
+                        self.update(|view| view.search = Search::Idle);
+                        return;
+                    }
+                }
+            }
+        };
+        if self.superseded() {
+            self.update(|view| view.search = Search::Idle);
+            return;
+        }
+        self.update(|view| view.search = Search::Running);
+        // The league may be another one than at the last price check.
+        self.refresh_rates();
+        self.refresh_prices();
+
+        let tag = query.base_type.as_ref().filter(|_| exchange && stackable).and_then(|name| self.tag(game, name));
+        if let Some(tag) = tag {
+            let search = if self.superseded() {
+                Search::Idle
+            } else {
+                match self.client.exchange(game, &league, &tag, &payments(game, &tag)) {
+                    Ok(offers) => Search::Offers(best_offers(offers)),
+                    Err(error) => Search::Failed(explain(&error)),
+                }
+            };
+            self.update(|view| view.search = search);
+            return;
+        }
+
+        let result = match self.client.search(game, &league, &query) {
+            Ok(_) if self.superseded() => {
+                self.update(|view| view.search = Search::Idle);
+                return;
+            }
+            Ok(found) => self
+                .client
+                .fetch(game, &found.id, &found.ids[..found.ids.len().min(10)])
+                .map(|listings| (found.total, listings, self.client.search_page(game, &league, &found.id))),
+            Err(error) => Err(error),
+        };
+        self.update(|view| {
+            view.search = match result {
+                Ok((total, listings, page)) => Search::Done { total, page, listings },
+                Err(error) => Search::Failed(explain(&error)),
+            };
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pick(ids: &[&str]) -> Option<String> {
+        default_league(&ids.iter().map(|id| id.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn prefers_the_softcore_challenge_league() {
+        assert_eq!(pick(&["Standard", "HC Covens", "Covens", "Hardcore"]).as_deref(), Some("Covens"));
+        assert_eq!(pick(&["Standard", "Hardcore"]).as_deref(), Some("Standard"));
+        assert_eq!(pick(&[]), None);
+    }
+
+    #[test]
+    fn only_the_newest_price_check_runs() {
+        let check = |game| Job::Platform(Event::PriceCheck { game, held: 0 });
+        let mut jobs = VecDeque::from([
+            check(Game::Poe1),
+            Job::Search { exchange: true },
+            Job::Platform(Event::GameChanged(Game::Poe1)),
+            Job::Platform(Event::GameChanged(Game::Poe2)),
+            check(Game::Poe2),
+            Job::Platform(Event::Hidden),
+            check(Game::Poe2),
+            Job::Search { exchange: true },
+        ]);
+        drop_stale(&mut jobs);
+        assert!(matches!(
+            jobs.make_contiguous(),
+            [
+                Job::Platform(Event::GameChanged(Game::Poe2)),
+                Job::Platform(Event::PriceCheck { .. })
+            ]
+        ));
+
+        let mut jobs = VecDeque::from([Job::Search { exchange: true }, Job::Search { exchange: false }]);
+        drop_stale(&mut jobs);
+        assert!(matches!(jobs.make_contiguous(), [Job::Search { exchange: false }]));
+    }
+
+    /// Also shows that no lock is taken twice.
+    #[test]
+    #[ignore = "one live request to poe.ninja"]
+    fn live_prices() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/poe1/ko");
+        let data = GameData::load(&folder).unwrap();
+        let name = data.by_ref("ITEM", "Sacrifice at Dawn").unwrap().name.to_string();
+        let text = format!("아이템 종류: 지도 조각\n아이템 희귀도: 일반\n{name}");
+        let item = item::parse(&text, Game::Poe1, &data).unwrap();
+        let worker = Worker {
+            view: Shared::default(),
+            ctx: Context::default(),
+            client: client(),
+            source: source(),
+            rates: RateCache::default(),
+            economy: EconomyCache::default(),
+            data: None,
+            tags: None,
+            jobs: std::sync::mpsc::channel().1,
+            pending: VecDeque::new(),
+        };
+        worker.refresh_prices();
+        worker.update(|view| {
+            (view.game, view.league) = (Some(Game::Poe1), Some("Standard".into()));
+            view.wanted = quotes::wanted(&item, &[], &data);
+        });
+        worker.refresh_prices();
+        let shown = || worker.view.lock().unwrap().prices.related.iter().filter(|related| related.chaos.is_some()).count();
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(50));
+            if shown() > 0 {
+                break;
+            }
+        }
+        // Most of these items have no price in Standard, so any will do.
+        assert!(shown() > 0);
+        // The next item uses the list that is already here, at once.
+        worker.update(|view| view.prices = Prices::default());
+        let start = Instant::now();
+        worker.refresh_prices();
+        println!("{} prices in {:?}", shown(), start.elapsed());
+        assert!(shown() > 0);
+        // Nothing is asked about a private league, and nothing old stays.
+        worker.update(|view| view.league = Some("Mine (PL1)".into()));
+        worker.refresh_prices();
+        assert_eq!(shown(), 0);
+    }
+
+    #[test]
+    fn lookups() {
+        let open = |tool, game, english| page(tool, game, "Atziri's Foible", "item text", english);
+        assert_eq!(open(Tool::Wiki, Game::Poe1, false), "https://www.poewiki.net/wiki/Atziri%27s_Foible");
+        assert_eq!(open(Tool::Database, Game::Poe2, false), "https://poe2db.tw/kr/Atziris_Foible");
+        assert_eq!(open(Tool::Craft, Game::Poe1, true), "https://craftofexile.com/?game=poe1&eimport=item%20text");
+        assert_eq!(page(Tool::Craft, Game::Poe2, "", &"한".repeat(300), false), "https://craftofexile.com/?game=poe2");
+
+        let tool = || Job::Platform(Event::Tool { game: Game::Poe1, tool: Tool::Wiki });
+        let mut jobs = VecDeque::from([tool(), Job::Search { exchange: true }, tool()]);
+        drop_stale(&mut jobs);
+        assert_eq!(jobs.len(), 2);
+    }
+
+    #[test]
+    fn exchange_offers() {
+        assert_eq!(payments(Game::Poe1, "divine"), ["chaos"]);
+        assert_eq!(payments(Game::Poe2, "regal"), ["divine", "exalted", "chaos"]);
+        let offer = |have: &str, amount| Offer {
+            have_currency: have.into(),
+            have_amount: amount,
+            want_amount: 1.0,
+            stock: 1,
+            account: String::new(),
+        };
+        let offers = (0..12).map(|n| offer("divine", f64::from(n))).chain([offer("chaos", 5.0)]).collect();
+        let kept = best_offers(offers);
+        assert_eq!((kept.len(), kept[9].have_amount, kept[10].have_amount), (11, 9.0, 5.0));
+    }
+}

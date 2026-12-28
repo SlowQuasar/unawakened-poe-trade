@@ -1,0 +1,14 @@
+[package]
+name = "trade"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+core-types = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip", "json"] }
+httpdate = "1"
+percent-encoding = "2"
