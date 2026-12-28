@@ -13,9 +13,9 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::platform::windows::WindowAttributesExtWindows;
+use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::{Theme, Window, WindowAttributes, WindowId, WindowLevel};
+use winit::window::{Icon, Theme, Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::raster::{Canvas, Raster};
 use crate::settings::t;
@@ -135,9 +135,17 @@ fn create_settings(event_loop: &ActiveEventLoop, prices: &Window, from_game: boo
     let monitor = prices.current_monitor().or_else(|| event_loop.primary_monitor());
     let zoom = settings::current().zoom as f32 / 100.0;
     let scale = monitor.as_ref().map_or(1.0, |monitor| monitor.scale_factor() as f32) * zoom;
+    // The program's own icon, which build.rs embeds as resource 1.
+    let icon = |side: f64| {
+        let side = (side * monitor.as_ref().map_or(1.0, |monitor| monitor.scale_factor())).round() as u32;
+        Icon::from_resource(1, Some(PhysicalSize::new(side, side))).ok()
+    };
+    let (title_icon, taskbar_icon) = (icon(16.0), icon(32.0));
     let mut size = settings_ui::SIZE.map(|side| (side * scale) as u32);
     let mut attributes = Window::default_attributes()
         .with_title(t("설정 - Unawakened PoE Trade", "Settings - Unawakened PoE Trade"))
+        .with_window_icon(title_icon)
+        .with_taskbar_icon(taskbar_icon)
         .with_theme(Some(Theme::Dark));
     if let Some(monitor) = monitor {
         let (screen, corner) = (monitor.size(), monitor.position());
