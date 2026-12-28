@@ -1,0 +1,88 @@
+//! Asks the game to copy the hovered item and waits for the text.
+
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::HGLOBAL;
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+const CF_UNICODETEXT: u32 = 13;
+const TIMEOUT: Duration = Duration::from_millis(500);
+const POLL: Duration = Duration::from_millis(8);
+
+/// Sends Ctrl+C to the game. Both games copy the detailed text since 3.29.
+pub fn copy_item() -> Option<String> {
+    let before = unsafe { GetClipboardSequenceNumber() };
+    let ctrl_held = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
+
+    // The game must not see the D of Ctrl+D as still held.
+    send(&[key(VK_D, true)]);
+    if ctrl_held {
+        send(&[key(VK_C, false), key(VK_C, true)]);
+    } else {
+        send(&[key(VK_CONTROL, false), key(VK_C, false), key(VK_C, true)]);
+        // The game drops releases that come in the same frame.
+        std::thread::sleep(Duration::from_millis(10));
+        send(&[key(VK_CONTROL, true)]);
+    }
+
+    let start = Instant::now();
+    let mut seen = before;
+    while start.elapsed() < TIMEOUT {
+        std::thread::sleep(POLL);
+        let now = unsafe { GetClipboardSequenceNumber() };
+        if now == seen {
+            continue;
+        }
+        // A failed read means another program holds the clipboard: try again.
+        if let Some(text) = read_text() {
+            if item::item_language(&text).is_some() {
+                return Some(text);
+            }
+            seen = now;
+        }
+    }
+    None
+}
+
+fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16;
+    let mut flags = KEYEVENTF_SCANCODE;
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wScan: scan, dwFlags: flags, ..Default::default() },
+        },
+    }
+}
+
+fn send(inputs: &[INPUT]) {
+    unsafe {
+        SendInput(inputs, size_of::<INPUT>() as i32);
+    }
+}
+
+fn read_text() -> Option<String> {
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let text = (|| {
+            let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+            let memory = HGLOBAL(handle.0);
+            let ptr = GlobalLock(memory) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let units = std::slice::from_raw_parts(ptr, GlobalSize(memory) / 2);
+            let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+            let text = String::from_utf16_lossy(&units[..end]);
+            let _ = GlobalUnlock(memory);
+            Some(text)
+        })();
+        let _ = CloseClipboard();
+        text
+    }
+}
