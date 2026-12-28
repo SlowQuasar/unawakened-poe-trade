@@ -12,7 +12,7 @@ use crate::settings::{self, t};
 const ID: &HSTRING = h!("SlowQuasar.UnawakenedPoETrade");
 /// The uninstaller removes it.
 const KEY: PCWSTR = w!("Software\\Classes\\AppUserModelId\\SlowQuasar.UnawakenedPoETrade");
-const ICON: &[u8] = include_bytes!("../assets/VaalOrb.png");
+const ICON: &[u8] = include_bytes!("../assets/DivineOrb.png");
 
 fn register(value: PCWSTR, text: &str) {
     let text: Vec<u16> = text.encode_utf16().chain([0]).collect();

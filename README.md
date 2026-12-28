@@ -1,4 +1,4 @@
-# <img src="native/app/assets/VaalOrb.png" width="32" height="32" alt=""> Unawakened PoE Trade
+# <img src="native/app/assets/DivineOrb.png" width="32" height="32" alt=""> Unawakened PoE Trade
 
 > **아직 덜 깼습니다. 그래도 시세는 봅니다.**
 
