@@ -600,6 +600,10 @@ unsafe fn set_visible(state: &State, visible: bool) {
                 height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
+            if !board {
+                // Windows does not take a shape away from a hidden window, so again now that it is shown.
+                SetWindowRgn(overlay, None, false);
+            }
             // The size may be the same as before while the content is not.
             crate::window::redraw_overlay();
             if let Some(tint) = state.tint {

@@ -227,6 +227,7 @@ impl ApplicationHandler<Message> for App {
                     }
                     (None, Some(prices)) => match create_settings(event_loop, &prices.surface.window, from_game, searches) {
                         Ok(settings) => {
+                            let _ = prices.jobs.send(worker::Job::Leagues);
                             self.settings = Some(settings);
                             SETTINGS_OPEN.store(true, Ordering::Release);
                         }

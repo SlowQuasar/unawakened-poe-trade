@@ -252,9 +252,38 @@ impl Screen {
         platform::reload_hotkeys();
     }
 
+    /// The league of one game, like in the settings of the Electron version.
+    fn league(&mut self, ui: &mut Ui, game: Game, known: Option<Option<Vec<String>>>) {
+        let key = self.draft.league_key(game);
+        field(ui, &format!("{} {}", game.label(), t("리그", "league")), |ui| {
+            let mut leagues = match known {
+                Some(Some(leagues)) => leagues,
+                Some(None) => return hint(ui, t("리그 목록을 받지 못했습니다. 설정을 다시 열면 다시 시도합니다.", "Cannot get the leagues. Open the settings again to retry.")),
+                None if key != self.before.league_key(game) => return hint(ui, t("저장한 뒤 설정을 다시 열면 고를 수 있습니다.", "Save and open the settings again to choose.")),
+                None => return hint(ui, t("리그 목록을 받는 중…", "Getting the leagues…")),
+            };
+            let private = self.draft.private_league.trim();
+            if !private.is_empty() && !leagues.iter().any(|id| id == private) {
+                leagues.push(private.into());
+            }
+            let now = self.draft.leagues.get(&key).filter(|id| leagues.contains(id)).cloned();
+            let now = now.or_else(|| crate::worker::default_league(&leagues)).unwrap_or_default();
+            egui::ComboBox::from_id_salt(("league", game)).width(300.0).selected_text(now.as_str()).show_ui(ui, |ui| {
+                for id in leagues {
+                    if ui.selectable_label(id == now, id.as_str()).clicked() && id != now {
+                        self.draft.leagues.insert(key.clone(), id);
+                    }
+                }
+            });
+        });
+    }
+
     /// The price window can change the league and the marks while this window is open, so those stay.
     fn apply(mut self, settings: &mut Settings) {
-        self.draft.leagues = std::mem::take(&mut settings.leagues);
+        let mut leagues = std::mem::take(&mut settings.leagues);
+        self.draft.leagues.retain(|key, league| self.before.leagues.get(key) != Some(league));
+        leagues.append(&mut self.draft.leagues);
+        self.draft.leagues = leagues;
         self.draft.currencies = std::mem::take(&mut settings.currencies);
         let mut marks = std::mem::take(&mut settings.map_marks);
         // Only what was changed here; the price window may have added others meanwhile.
@@ -337,6 +366,11 @@ impl Screen {
             Page::Searches => self.searches(ui),
             Page::General => self.general(ui),
             Page::Prices => {
+                for game in [Game::Poe1, Game::Poe2] {
+                    let known = crate::worker::known_leagues(&self.draft.league_key(game));
+                    self.league(ui, game, known);
+                }
+                ui.add_space(14.0);
                 field(ui, t("검색 범위", "Search range"), |ui| {
                     stepper(ui, &mut self.draft.range, 5, RANGES);
                     if choice(ui, self.draft.range == 0, t("정확한 수치", "Exact")) {
@@ -355,8 +389,8 @@ impl Screen {
                 hint(
                     ui,
                     t(
-                        "저장하면 가격 창 위쪽의 리그 목록에 나옵니다. 괄호 안의 번호까지 똑같이 적어야 합니다.",
-                        "After saving, it is in the league list at the top of the price window. Include the number in brackets.",
+                        "적으면 위의 리그 목록에 나옵니다. 괄호 안의 번호까지 똑같이 적어야 합니다.",
+                        "It is then in the league lists above. Include the number in brackets.",
                     ),
                 );
                 ui.add_space(14.0);
@@ -820,10 +854,39 @@ mod tests {
         let mut settings = screen.before.clone();
         settings.map_marks.insert("new".into(), Mark::Good);
         settings.leagues.insert("kakao PoE1".into(), "Covens".into());
+        screen.draft.leagues.insert("kakao PoE2".into(), "Standard".into());
         screen.apply(&mut settings);
         let kept: Vec<_> = settings.map_marks.iter().map(|(key, mark)| (key.as_str(), *mark)).collect();
         assert_eq!(kept, [("b", Mark::Warning), ("c", Mark::Good), ("listed", Mark::Danger), ("new", Mark::Good)]);
-        assert_eq!((settings.range, settings.commands.len(), settings.leagues.len()), (25, 2, 1));
+        assert_eq!((settings.range, settings.commands.len(), settings.leagues.len()), (25, 2, 2));
+    }
+
+    #[test]
+    fn a_league_is_picked() {
+        let ctx = egui::Context::default();
+        let mut screen = Screen::new(false);
+        screen.draft.private_league = "Mine (PL1)".into();
+        let known = || Some(Some(vec!["Standard".to_string(), "Covens".into()]));
+        let click = |screen: &mut Screen, y: f32| {
+            let pos = pos2(60.0, y);
+            let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            for events in [vec![Event::PointerMoved(pos)], vec![], vec![button(true)], vec![button(false)], vec![], vec![]] {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), SIZE.into())), events, ..Default::default() };
+                ctx.run_ui(input, |ui| screen.league(ui, Game::Poe2, known())).textures_delta.clear();
+            }
+            screen.draft.leagues.values().next().cloned()
+        };
+        let list = 40.0;
+        let mut found = std::collections::BTreeSet::new();
+        for y in (50..140).step_by(6) {
+            screen.draft.leagues.clear();
+            click(&mut screen, list);
+            found.extend(click(&mut screen, y as f32));
+            // Closes what may still be open.
+            click(&mut screen, 500.0);
+        }
+        // The current league is chosen without asking, and picking it again changes nothing.
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), ["Mine (PL1)", "Standard"]);
     }
 
     #[test]

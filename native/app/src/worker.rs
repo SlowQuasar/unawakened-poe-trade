@@ -1,6 +1,6 @@
 //! The slow work: copying, parsing and searching. One thread, so requests never overlap.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -75,7 +75,16 @@ type EconomyCache = Arc<Mutex<Option<(String, Instant, Option<Arc<Economy>>)>>>;
 
 pub type Shared = Arc<Mutex<View>>;
 
+/// The leagues of both games by `Settings::league_key`, for the settings window. None: could not be had.
+static LEAGUES: Mutex<BTreeMap<String, Option<Vec<String>>>> = Mutex::new(BTreeMap::new());
+
+pub fn known_leagues(key: &str) -> Option<Option<Vec<String>>> {
+    LEAGUES.lock().unwrap().get(key).cloned()
+}
+
 pub enum Job {
+    /// The settings window wants to offer the leagues of both games.
+    Leagues,
     Platform(Event),
     /// Search again, for example after another league was picked.
     /// Currency goes to the exchange if `exchange` is set, otherwise to the item listings.
@@ -134,6 +143,7 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
                     }),
                     Job::Search { exchange } => worker.search(exchange),
                     Job::Reload => worker.reload(),
+                    Job::Leagues => worker.list_leagues(),
                     Job::Identify(name) => worker.identify(&name),
                     Job::Paste(text) => worker.check_text(text),
                 }
@@ -153,7 +163,7 @@ fn client() -> Client {
 }
 
 /// The current challenge league comes before the permanent ones.
-fn default_league(leagues: &[String]) -> Option<String> {
+pub fn default_league(leagues: &[String]) -> Option<String> {
     let permanent = |id: &str| {
         id == "Standard" || id == "Hardcore" || id.starts_with("HC ") || id.contains("Ruthless") || id.contains("(PL") || id.starts_with("Hardcore ")
     };
@@ -167,6 +177,7 @@ fn drop_stale(pending: &mut VecDeque<Job>) {
     let mut later_search = false;
     let mut later_reload = false;
     let mut later_tool = false;
+    let mut later_leagues = false;
     let mut kept = VecDeque::new();
     while let Some(job) = pending.pop_back() {
         let keep = match job {
@@ -177,6 +188,7 @@ fn drop_stale(pending: &mut VecDeque<Job>) {
             Job::Search { .. } | Job::Identify(_) => !std::mem::replace(&mut later_search, true),
             Job::Platform(Event::Tool { .. }) => !std::mem::replace(&mut later_tool, true),
             Job::Reload => !std::mem::replace(&mut later_reload, true),
+            Job::Leagues => !std::mem::replace(&mut later_leagues, true),
         };
         if keep {
             kept.push_front(job);
@@ -267,8 +279,8 @@ impl Worker {
     /// Whether a job arrived that replaces the current search.
     fn superseded(&mut self) -> bool {
         self.pending.extend(self.jobs.try_iter());
-        // A lookup only opens a page, so the search goes on.
-        self.pending.iter().any(|job| !matches!(job, Job::Platform(Event::Tool { .. })))
+        // Lookups and the settings leave the item as it is, so the search goes on.
+        self.pending.iter().any(|job| !matches!(job, Job::Platform(Event::Tool { .. }) | Job::Leagues))
     }
 
     fn update(&self, change: impl FnOnce(&mut View)) {
@@ -279,6 +291,14 @@ impl Worker {
     /// Follows the settings. Does nothing, and sends nothing, when they are the same as before.
     fn reload(&mut self) {
         if self.source == source() {
+            // Another league may have been picked in the settings.
+            let settings = settings::current();
+            self.update(|view| {
+                let Some(picked) = view.game.and_then(|game| settings.leagues.get(&settings.league_key(game))) else { return };
+                if view.leagues.contains(picked) {
+                    view.league = Some(picked.clone());
+                }
+            });
             return;
         }
         self.source = source();
@@ -312,11 +332,25 @@ impl Worker {
         self.load_leagues(game);
     }
 
+    fn list_leagues(&mut self) {
+        // The client asks the site of the saved settings.
+        self.reload();
+        for game in [Game::Poe1, Game::Poe2] {
+            let key = settings::current().league_key(game);
+            if known_leagues(&key).flatten().is_none() {
+                let ids = self.client.leagues(game).ok().map(|leagues| leagues.into_iter().map(|league| league.id).collect());
+                LEAGUES.lock().unwrap().insert(key, ids);
+                crate::window::redraw_settings();
+            }
+        }
+    }
+
     fn load_leagues(&mut self, game: Game) {
         match self.client.leagues(game) {
             Ok(leagues) => {
                 let settings = settings::current();
                 let mut leagues: Vec<String> = leagues.into_iter().map(|league| league.id).collect();
+                LEAGUES.lock().unwrap().insert(settings.league_key(game), Some(leagues.clone()));
                 if !settings.private_league.is_empty() && !leagues.contains(&settings.private_league) {
                     leagues.push(settings.private_league.clone());
                 }

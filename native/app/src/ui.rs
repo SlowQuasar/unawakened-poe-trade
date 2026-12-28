@@ -39,7 +39,8 @@ const WARNING: Color32 = Color32::from_rgb(232, 184, 74);
 pub struct Overlay {
     view: Shared,
     jobs: Sender<Job>,
-    icons: Option<[TextureHandle; 3]>,
+    /// Of PoE1 and of PoE2, whose currency looks different.
+    icons: Option<[[TextureHandle; 3]; 2]>,
     revision: u64,
     fields: Fields,
     board: Board,
@@ -121,13 +122,20 @@ fn wheel(ui: &Ui) -> f64 {
     })
 }
 
-fn load_icons(ctx: &egui::Context) -> [TextureHandle; 3] {
-    let files: [(&str, &[u8]); 3] = [
-        ("divine", include_bytes!("../assets/divine.png")),
-        ("chaos", include_bytes!("../assets/chaos.png")),
-        ("exalted", include_bytes!("../assets/exa.png")),
+fn load_icons(ctx: &egui::Context) -> [[TextureHandle; 3]; 2] {
+    let files: [[(&str, &[u8]); 3]; 2] = [
+        [
+            ("divine", include_bytes!("../assets/divine.png")),
+            ("chaos", include_bytes!("../assets/chaos.png")),
+            ("exalted", include_bytes!("../assets/exa.png")),
+        ],
+        [
+            ("divine", include_bytes!("../assets/divine2.png")),
+            ("chaos", include_bytes!("../assets/chaos2.png")),
+            ("exalted", include_bytes!("../assets/exa2.png")),
+        ],
     ];
-    files.map(|(name, bytes)| {
+    let load = |(name, bytes)| {
         // The files are embedded 8-bit RGBA, checked by the tests.
         let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().expect("embedded icon");
         let mut pixels = vec![0; reader.output_buffer_size().expect("embedded icon")];
@@ -135,7 +143,8 @@ fn load_icons(ctx: &egui::Context) -> [TextureHandle; 3] {
         let size = [info.width as usize, info.height as usize];
         let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels[..info.buffer_size()]);
         ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
-    })
+    };
+    files.map(|game| game.map(load))
 }
 
 /// Set once: nothing that blurs, fades or blinks, because every repaint is drawn by the CPU.
@@ -1088,6 +1097,7 @@ impl Overlay {
         let mut identified = None;
         let mut guard = self.view.lock().unwrap();
         let view = &mut *guard;
+        let icons = &icons[usize::from(view.game == Some(core_types::Game::Poe2))];
 
         let new_item = std::mem::replace(&mut self.revision, view.revision) != view.revision;
         if new_item {
@@ -1315,6 +1325,27 @@ mod tests {
             modifiers: Default::default(),
             source: egui::MouseWheelSource::Wheel,
         }
+    }
+
+    #[test]
+    fn the_league_is_picked_at_the_top() {
+        let ctx = egui::Context::default();
+        let view = loaded(Search::Idle);
+        let mut picked = None;
+        let mut click = |at: Pos2| {
+            let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for events in [vec![Event::PointerMoved(at)], vec![], vec![button(true)], vec![button(false)], vec![], vec![]] {
+                frame(&ctx, events, |ui| {
+                    let icons = load_icons(ui.ctx());
+                    header(ui, &view, &icons[1], &mut picked);
+                });
+            }
+            picked.clone()
+        };
+        assert_eq!(click(pos2(240.0, 16.0)), None);
+        // The second one of the open list.
+        let picked = (40..90).step_by(6).find_map(|y| click(pos2(240.0, y as f32)).or_else(|| click(pos2(240.0, 16.0))));
+        assert_eq!(picked.as_deref(), Some("Hardcore"));
     }
 
     #[test]
