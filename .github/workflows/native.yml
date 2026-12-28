@@ -1,0 +1,47 @@
+name: Native test version
+
+# tag push native-v*: build the native version and publish it as a pre-release.
+# Pre-releases are never "latest", so no installed version updates to them.
+on:
+  push:
+    tags:
+      - 'native-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    permissions:
+      contents: write  # needed only to publish the release
+    steps:
+    - uses: actions/checkout@v6
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 24
+    - name: Check version and notes
+      shell: pwsh
+      run: |
+        $version = (Select-String -Path native/app/Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+        if ("native-v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag does not match version $version" }
+        if (-not (Test-Path "release-notes/$env:GITHUB_REF_NAME.md")) { throw 'Write the Korean patch notes before tagging' }
+    - run: cargo test --locked -p item -p trade
+      working-directory: ./native
+    - run: node installer/package.mjs
+      working-directory: ./native
+      env:
+        NSIS_DIR: C:\Program Files (x86)\NSIS
+    - run: node installer/test.mjs
+      working-directory: ./native
+      env:
+        NSIS_DIR: C:\Program Files (x86)\NSIS
+    - name: Publish pre-release
+      shell: pwsh
+      run: |
+        Get-FileHash native/dist/*.exe -Algorithm SHA256 | Format-Table -AutoSize
+        $files = (Get-ChildItem native/dist/*.exe).FullName
+        gh release create $env:GITHUB_REF_NAME @files --prerelease --latest=false --verify-tag --title "네이티브 테스트 버전 $($env:GITHUB_REF_NAME -replace '^native-v')" --notes-file "release-notes/$env:GITHUB_REF_NAME.md"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
