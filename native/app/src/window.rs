@@ -1,7 +1,7 @@
 //! The overlay window: connects winit, egui and the CPU renderer.
 
 use std::sync::mpsc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::{Color32, ViewportId};
 use windows::Win32::Foundation::HWND;
@@ -17,6 +17,9 @@ use winit::window::{Window, WindowId, WindowLevel};
 use crate::raster::{Canvas, Raster};
 use crate::{font, platform, ui, worker};
 
+/// A mouse can report 1000 moves per second; drawing each would only cost the game CPU time.
+const FRAME: Duration = Duration::from_millis(16);
+
 /// egui asks to be drawn again at this time.
 struct Repaint(Instant);
 
@@ -28,6 +31,9 @@ struct Overlay {
     ui: ui::Overlay,
     raster: Raster,
     pixels: Vec<u32>,
+    /// What `pixels` shows.
+    drawn: u64,
+    drawn_at: Option<Instant>,
 }
 
 struct App {
@@ -93,6 +99,8 @@ impl App {
             ui: ui::Overlay::new(view, jobs),
             raster: Raster::default(),
             pixels: Vec::new(),
+            drawn: 0,
+            drawn_at: None,
         }
     }
 }
@@ -118,18 +126,12 @@ impl ApplicationHandler<Repaint> for App {
         if !platform::overlay_visible() {
             // Showing the window redraws it, so nothing needs to be kept while it is hidden.
             overlay.pixels = Vec::new();
-        } else if at <= Instant::now() {
-            overlay.window.request_redraw();
         } else {
-            let next = match event_loop.control_flow() {
-                ControlFlow::WaitUntil(planned) => planned.min(at),
-                _ => at,
-            };
-            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+            overlay.redraw_at(event_loop, at);
         }
     }
 
-    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(overlay) = &mut self.overlay else { return };
         match event {
             WindowEvent::RedrawRequested => overlay.draw(),
@@ -137,7 +139,7 @@ impl ApplicationHandler<Repaint> for App {
             WindowEvent::CloseRequested => platform::hide_overlay(),
             event => {
                 if overlay.input.on_window_event(&overlay.window, &event).repaint {
-                    overlay.window.request_redraw();
+                    overlay.redraw_at(event_loop, Instant::now());
                 }
             }
         }
@@ -145,21 +147,43 @@ impl ApplicationHandler<Repaint> for App {
 }
 
 impl Overlay {
+    /// Draws at the given time, or later if the last frame was only just drawn.
+    fn redraw_at(&self, event_loop: &ActiveEventLoop, at: Instant) {
+        let at = self.drawn_at.map_or(at, |last| at.max(last + FRAME));
+        if at <= Instant::now() {
+            self.window.request_redraw();
+            return;
+        }
+        let next = match event_loop.control_flow() {
+            ControlFlow::WaitUntil(planned) => planned.min(at),
+            _ => at,
+        };
+        event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+    }
+
     fn draw(&mut self) {
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 {
             return;
         }
+        self.drawn_at = Some(Instant::now());
         let input = self.input.take_egui_input(&self.window);
         let mut output = self.egui.run_ui(input, |ui| self.ui.ui(ui));
         self.input.handle_platform_output(&self.window, output.platform_output);
 
         let (width, height) = (size.width as usize, size.height as usize);
-        self.pixels.resize(width * height, 0);
         let shapes = self.egui.tessellate(output.shapes, output.pixels_per_point);
+        let fingerprint = Raster::fingerprint(&shapes, output.pixels_per_point);
+        let same = output.textures_delta.set.is_empty()
+            && fingerprint == self.drawn
+            && self.pixels.len() == width * height;
         self.raster.update_textures(&mut output.textures_delta);
-        let mut canvas = Canvas { pixels: &mut self.pixels, width, height };
-        self.raster.paint(&mut canvas, &shapes, output.pixels_per_point, Color32::BLACK);
+        if !same {
+            self.pixels.resize(width * height, 0);
+            let mut canvas = Canvas { pixels: &mut self.pixels, width, height };
+            self.raster.paint(&mut canvas, &shapes, output.pixels_per_point, Color32::BLACK);
+            self.drawn = fingerprint;
+        }
         self.raster.free_textures(&mut output.textures_delta);
         self.present(size);
     }

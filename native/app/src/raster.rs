@@ -1,6 +1,7 @@
 //! Draws egui's triangles on the CPU. A graphics driver would cost far more memory than this small window is worth.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use egui::epaint::{ImageData, Mesh, Primitive, Vertex};
 use egui::{ClippedPrimitive, Color32, TextureId, TexturesDelta};
@@ -56,6 +57,24 @@ impl Raster {
         for id in delta.free.drain() {
             self.textures.remove(&id);
         }
+    }
+
+    /// Identifies what `paint` would draw, to skip a frame that looks like the last one.
+    /// Changed textures are not part of it.
+    pub fn fingerprint(primitives: &[ClippedPrimitive], scale: f32) -> u64 {
+        let mut hash = DefaultHasher::new();
+        scale.to_bits().hash(&mut hash);
+        for ClippedPrimitive { clip_rect, primitive } in primitives {
+            let Primitive::Mesh(mesh) = primitive else { continue };
+            [clip_rect.min, clip_rect.max].map(|p| [p.x.to_bits(), p.y.to_bits()]).hash(&mut hash);
+            mesh.texture_id.hash(&mut hash);
+            mesh.indices.hash(&mut hash);
+            for v in &mesh.vertices {
+                [v.pos.x, v.pos.y, v.uv.x, v.uv.y].map(f32::to_bits).hash(&mut hash);
+                v.color.hash(&mut hash);
+            }
+        }
+        hash.finish()
     }
 
     pub fn paint(&self, canvas: &mut Canvas, primitives: &[ClippedPrimitive], scale: f32, background: Color32) {
@@ -138,26 +157,36 @@ fn triangle(canvas: &mut Canvas, texture: &Texture, mut v: [Vertex; 3], scale: f
     let slope = blend_corners(step_x);
 
     for y in top..bottom {
-        let mut w = row;
-        let mut x = left;
-        while x < right && !(0..3).all(|i| w[i] >= limit[i]) {
-            (0..3).for_each(|i| w[i] += step_x[i]);
-            x += 1;
+        // The pixels of this row inside all three edges, counted from `left`.
+        let (mut from, mut to) = (0, (right - left) as i64);
+        for i in 0..3 {
+            let missing = limit[i] - row[i];
+            match step_x[i] {
+                0 if missing > 0 => to = 0,
+                0 => {}
+                step if step > 0 => from = from.max(-(-missing).div_euclid(step)),
+                step => to = to.min((-missing).div_euclid(-step) + 1),
+            }
         }
-        let start = y as usize * canvas.width;
-        let mut value = blend_corners(w);
-        while x < right && (0..3).all(|i| w[i] >= limit[i]) {
-            let color = if flat {
-                flat_color
+        if from < to {
+            let start = y as usize * canvas.width + left as usize;
+            let pixels = &mut canvas.pixels[start + from as usize..start + to as usize];
+            if !flat {
+                let mut value = blend_corners(std::array::from_fn(|i| row[i] + step_x[i] * from));
+                for pixel in pixels {
+                    let texel = texture.sample(value[4], value[5]);
+                    // Most of a letter's box is empty.
+                    if texel != Color32::TRANSPARENT {
+                        let [r, g, b, a] = [value[0], value[1], value[2], value[3]].map(|c| (c + 0.5) as u8);
+                        *pixel = over(*pixel, multiply(texel, Color32::from_rgba_premultiplied(r, g, b, a)));
+                    }
+                    (0..6).for_each(|i| value[i] += slope[i]);
+                }
+            } else if flat_color.a() == 255 {
+                pixels.fill(pack(flat_color));
             } else {
-                let [r, g, b, a] = [value[0], value[1], value[2], value[3]].map(|c| (c + 0.5) as u8);
-                multiply(texture.sample(value[4], value[5]), Color32::from_rgba_premultiplied(r, g, b, a))
-            };
-            let pixel = &mut canvas.pixels[start + x as usize];
-            *pixel = over(*pixel, color);
-            (0..3).for_each(|i| w[i] += step_x[i]);
-            (0..6).for_each(|i| value[i] += slope[i]);
-            x += 1;
+                pixels.iter_mut().for_each(|pixel| *pixel = over(*pixel, flat_color));
+            }
         }
         (0..3).for_each(|i| row[i] += step_y[i]);
     }
@@ -263,6 +292,20 @@ mod tests {
                 assert_eq!(pixel, expected, "pixel {},{}", i % 8, i / 8);
             }
         }
+    }
+
+    #[test]
+    fn fingerprint_sees_every_visible_change() {
+        let square = |to: f32, color| {
+            let mut mesh = Mesh::with_texture(ID);
+            mesh.add_colored_rect(all(to), color);
+            vec![ClippedPrimitive { clip_rect: all(8.0), primitive: Primitive::Mesh(mesh) }]
+        };
+        let base = Raster::fingerprint(&square(4.0, Color32::RED), 1.0);
+        assert_eq!(base, Raster::fingerprint(&square(4.0, Color32::RED), 1.0));
+        assert_ne!(base, Raster::fingerprint(&square(5.0, Color32::RED), 1.0));
+        assert_ne!(base, Raster::fingerprint(&square(4.0, Color32::BLUE), 1.0));
+        assert_ne!(base, Raster::fingerprint(&square(4.0, Color32::RED), 1.25));
     }
 
     #[test]

@@ -9,6 +9,10 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# Painting is the only heavy work in this crate.
+[profile.release.package.unawakened-native]
+opt-level = 3
+
 # Quick local builds: `cargo build --profile fast`
 [profile.fast]
 inherits = "release"
