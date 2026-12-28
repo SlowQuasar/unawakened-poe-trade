@@ -240,9 +240,10 @@ pub fn close_button(ui: &mut Ui) -> bool {
 fn rate(ui: &mut Ui, rates: &Rates, icons: &Icons) {
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
+        ui.label(muted("1").small());
         coin(ui, "divine", 18.0, icons);
         for (currency, value) in &rates.values {
-            ui.label(muted(short(*value)).small());
+            ui.label(muted(format!("= {}", short(*value))).small());
             coin(ui, currency, 15.0, icons);
         }
     });
@@ -265,7 +266,9 @@ fn header(ui: &mut Ui, view: &View, icons: &Icons, picked: &mut Option<String>) 
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     ui.painter().rect_filled(bar, 0.0, BAR);
     let part = |left: f32, right: f32| Rect::from_min_max(pos2(left, bar.top()), pos2(right, bar.bottom()));
-    let middle = part(bar.left() + 128.0, bar.right() - 92.0);
+    // PoE2 shows two currencies.
+    let rate_width = if view.rates.as_ref().is_some_and(|rates| rates.values.len() > 1) { 164.0 } else { 128.0 };
+    let middle = part(bar.left() + rate_width, bar.right() - 92.0);
     let scope = |rect: Rect, layout| egui::UiBuilder::new().max_rect(rect).layout(layout);
 
     if let Some(rates) = view.rates.as_ref().filter(|rates| Some(&rates.league) == view.league.as_ref()) {
