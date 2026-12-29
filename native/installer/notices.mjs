@@ -26,6 +26,8 @@ export function notices(native) {
   const add = (title, texts) => parts.push('-'.repeat(78), title, '-'.repeat(78), ...texts);
   const root = path.resolve(native, '..');
   add('PoE2 modifier data, from Exiled Exchange 2 (MIT)', [readFileSync(path.join(root, 'tools/data-generator/baseline-poe2/LICENSE'), 'utf8').trim()]);
+  // Linked in by webview2-com-sys, which does not include its license.
+  add('Microsoft Edge WebView2 SDK, the loader (BSD-3-Clause)', [readFileSync(path.join(import.meta.dirname, 'licenses/webview2.txt'), 'utf8').trim()]);
   const missing = [];
   let count = 0;
   // The same text is printed once; most crates of one project share it.

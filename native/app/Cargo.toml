@@ -1,6 +1,6 @@
 [package]
 name = "unawakened-native"
-version = "2026.12.6"
+version = "2026.12.7"
 edition = "2024"
 license = "MIT"
 publish = false
