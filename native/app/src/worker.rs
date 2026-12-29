@@ -263,15 +263,13 @@ fn payments(game: Game, tag: &str) -> Vec<&'static str> {
 
 /// The page a lookup opens.
 fn page(tool: Tool, game: Game, name: &str, text: &str, english: bool) -> String {
-    /// Browsers are started with at most about this much.
-    const LONGEST: usize = 2000;
     let poe1 = game == Game::Poe1;
     match tool {
         Tool::Craft => {
             let plain = format!("https://craftofexile.com/?game={}", if poe1 { "poe1" } else { "poe2" });
             let full = format!("{plain}&eimport={}", trade::encode(text));
             // Korean items are too long. The text is on the clipboard and can be pasted there.
-            if full.len() > LONGEST { plain } else { full }
+            if full.len() > platform::LONGEST_ADDRESS { plain } else { full }
         }
         Tool::Database => {
             let site = if poe1 { "poedb.tw" } else { "poe2db.tw" };
@@ -697,7 +695,7 @@ impl Worker {
             Ok(found) => self
                 .client
                 .fetch(game, &found.id, &found.ids[..found.ids.len().min(10)])
-                .map(|listings| (found.total, listings, self.client.search_page(game, &league, &found.id))),
+                .map(|listings| (found.total, listings, self.client.search_page(game, &league, &query))),
             Err(error) => Err(error),
         };
         self.update(|view| {

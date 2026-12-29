@@ -2,6 +2,7 @@
 //! Everything here runs on one thread with a message loop; other threads talk to it by posting messages.
 
 use std::cell::RefCell;
+use std::os::windows::process::CommandExt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
@@ -747,10 +748,29 @@ unsafe fn set_visible(state: &State, visible: bool) {
     }
 }
 
+/// Programs are started with addresses of at most about this much.
+pub const LONGEST_ADDRESS: usize = 2000;
+
+fn redirect(url: &str) -> String {
+    // Our addresses are encoded and have none of these, so nothing can end the string early.
+    let url: String = url.chars().filter(|c| !matches!(c, '"' | '\\' | '<' | '>' | '\n' | '\r')).collect();
+    format!("<!doctype html><meta charset=\"utf-8\"><title>Unawakened PoE Trade</title><script>location.replace(\"{url}\")</script>")
+}
+
 /// Opens the default browser through the desktop, so it does not inherit our administrator rights.
 pub fn open_page(url: &str) {
+    // A search with many conditions is longer than that. A small page in between has no such limit.
+    let file = (url.len() > LONGEST_ADDRESS).then(|| std::env::temp_dir().join("unawakened-poe-trade.html"));
+    if let Some(file) = &file
+        && let Err(error) = std::fs::write(file, redirect(url))
+    {
+        eprintln!("cannot write the page: {error}");
+        return;
+    }
+    let target = file.map_or(url.to_owned(), |file| file.display().to_string()).replace('"', "");
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    if let Err(error) = std::process::Command::new(format!("{root}\\explorer.exe")).arg(url).spawn() {
+    // Without the quotation marks it does not take an address with a "=".
+    if let Err(error) = std::process::Command::new(format!("{root}\\explorer.exe")).raw_arg(format!("\"{target}\"")).spawn() {
         eprintln!("cannot open the browser: {error}");
     }
 }
@@ -1054,6 +1074,24 @@ mod tests {
         assert_eq!(follow(None, false, false, true, false), Follow::Keep);
         assert_eq!(follow(None, false, true, true, true), Follow::Keep);
         assert_eq!(follow(None, false, false, true, true), Follow::Close);
+    }
+
+    #[test]
+    fn long_addresses_go_through_a_page() {
+        let page = redirect("https://a.test/x?q=%7B%22a%22%7D");
+        assert!(page.contains("location.replace(\"https://a.test/x?q=%7B%22a%22%7D\")"), "{page}");
+        assert!(!redirect("https://a.test/\"</script>").contains("test/\"</"));
+    }
+
+    /// Opens two pages in the real browser, so only by hand. PAGE is the start of an address that logs what it is asked for.
+    #[test]
+    #[ignore]
+    fn opens_pages() {
+        let page = std::env::var("PAGE").unwrap();
+        open_page(&format!("{page}/short?q=%7B%22a%22%3A%5B1%2C2%5D%7D"));
+        std::thread::sleep(Duration::from_secs(3));
+        open_page(&format!("{page}/long?q=%7B{}end", "%22a%22%2C".repeat(400)));
+        std::thread::sleep(Duration::from_secs(3));
     }
 
     #[test]

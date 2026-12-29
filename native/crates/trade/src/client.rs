@@ -484,13 +484,14 @@ impl Client {
         Ok(offers)
     }
 
-    /// The page that shows a search in a browser.
-    pub fn search_page(&self, game: Game, league: &str, id: &str) -> String {
+    /// The page that shows a search in a browser. It carries the whole search, because the site only
+    /// remembers the ids of searches that were made by somebody who is logged in.
+    pub fn search_page(&self, game: Game, league: &str, query: &Query) -> String {
         let site = match game {
             Game::Poe1 => "trade/search",
             Game::Poe2 => "trade2/search/poe2",
         };
-        format!("https://{}/{site}/{}/{}", self.host, encode(league), encode(id))
+        format!("https://{}/{site}/{}?q={}", self.host, encode(league), encode(&query.body(game)))
     }
 
     pub fn search(&self, game: Game, league: &str, query: &Query) -> Result<SearchResult, Error> {
@@ -686,8 +687,16 @@ mod offline {
     #[test]
     fn search_pages() {
         let c = Client::new(KAKAO, Lang::Ko).unwrap();
-        assert_eq!(c.search_page(Game::Poe1, "HC Test", "a1"), "https://poe.kakaogames.com/trade/search/HC%20Test/a1");
-        assert_eq!(c.search_page(Game::Poe2, "Test", "a1"), "https://poe.kakaogames.com/trade2/search/poe2/Test/a1");
+        let query = Query { base_type: Some("반지".into()), ..Default::default() };
+        for (game, league, start) in [
+            (Game::Poe1, "HC Test", "https://poe.kakaogames.com/trade/search/HC%20Test?q=%7B"),
+            (Game::Poe2, "Test", "https://poe.kakaogames.com/trade2/search/poe2/Test?q=%7B"),
+        ] {
+            let page = c.search_page(game, league, &query);
+            assert!(page.starts_with(start), "{page}");
+            let sent = percent_encoding::percent_decode_str(page.split_once("?q=").unwrap().1).decode_utf8().unwrap();
+            assert_eq!(sent, query.body(game));
+        }
     }
 
     #[test]
