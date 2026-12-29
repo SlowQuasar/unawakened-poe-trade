@@ -6,6 +6,7 @@ mod clipboard;
 mod data;
 mod filters;
 mod font;
+mod keys;
 mod login;
 mod notice;
 mod platform;

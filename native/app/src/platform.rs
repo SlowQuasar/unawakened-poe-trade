@@ -194,6 +194,15 @@ pub fn reload_hotkeys() {
     post(WM_HOTKEYS);
 }
 
+/// As if the system had reported it.
+pub fn press_hotkey(id: i32) {
+    if let Some(control) = hwnd(&CONTROL) {
+        unsafe {
+            let _ = PostMessageW(Some(control), WM_HOTKEY, WPARAM(id as usize), LPARAM(0));
+        }
+    }
+}
+
 fn post(message: u32) {
     if let Some(control) = hwnd(&CONTROL) {
         unsafe {
@@ -560,7 +569,7 @@ unsafe fn register_hotkeys(on: bool) {
     unsafe {
         let Some(control) = hwnd(&CONTROL) else { return };
         if on {
-            let mut taken = Vec::new();
+            let (mut taken, mut watched) = (Vec::new(), Vec::new());
             for (id, hotkey) in settings::with(|settings| settings.working_hotkeys()).into_iter().enumerate() {
                 let Some(hotkey @ Hotkey { ctrl, shift, alt, key }) = hotkey else { continue };
                 let mut modifiers = MOD_NOREPEAT;
@@ -574,10 +583,17 @@ unsafe fn register_hotkeys(on: bool) {
                     taken.push(hotkey);
                 } else {
                     REGISTERED.with_borrow_mut(|ids| ids.push(id as i32));
+                    // Only a registered hotkey may take the keyboard from the game, which the board needs.
+                    if id as i32 != HK_SETTINGS {
+                        watched.push((id as i32, hotkey));
+                    }
                 }
             }
             *TAKEN.lock().unwrap() = taken;
+            // They stay registered as well, in case the system skips the hook.
+            crate::keys::watch(watched);
         } else {
+            crate::keys::watch(Vec::new());
             for id in REGISTERED.take() {
                 let _ = UnregisterHotKey(Some(control), id);
             }
@@ -651,9 +667,7 @@ unsafe fn follow_mouse() {
         if GetCursorPos(&mut at).is_err() || GetWindowRect(overlay, &mut area).is_err() {
             return;
         }
-        let key = settings::with(|settings| settings.price_key);
-        let down = |on: bool, key: VIRTUAL_KEY| on && GetAsyncKeyState(key.0 as i32) < 0;
-        let held = down(key.ctrl, VK_CONTROL) || down(key.alt, VK_MENU) || down(key.shift, VK_SHIFT);
+        let held = crate::keys::holds(&settings::with(|settings| settings.price_key));
         let inside = (area.left..area.right).contains(&at.x) && (area.top..area.bottom).contains(&at.y);
         let far = ((at.x - from.x) as f32).hypot((at.y - from.y) as f32) > CLOSE_DISTANCE * dpi_scale(overlay);
         // Also counts a click that was over between two looks, but not a button that is held while dragging.

@@ -1,7 +1,8 @@
-//! The slow work: copying, parsing and searching. One thread, so requests never overlap.
+//! The slow work: copying, parsing and searching. One thread, so searches never overlap.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::mpsc::Receiver;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -81,6 +82,11 @@ impl View {
     }
 }
 
+/// Price checks that follow each other faster than this wait for `SETTLE`, because the user is
+/// looking through several items, and each request counts: the site takes 30 searches in 5 minutes.
+const HURRY: Duration = Duration::from_secs(3);
+const SETTLE: Duration = Duration::from_millis(500);
+
 /// How many of each currency buy one divine orb.
 pub struct Rates {
     pub league: String,
@@ -125,7 +131,7 @@ pub enum Job {
 struct Worker {
     view: Shared,
     ctx: Context,
-    client: Client,
+    client: Arc<Client>,
     /// The language and the site that `client` and the data belong to.
     source: (bool, bool, String),
     rates: RateCache,
@@ -135,6 +141,11 @@ struct Worker {
     tags: Option<HashMap<Box<str>, Box<str>>>,
     /// The exchange refused us as a visitor, so it is not asked again until there is a login.
     exchange_closed: bool,
+    /// Closed when the list of leagues has arrived, or cannot be had.
+    leagues: Option<Receiver<()>>,
+    /// The arguments of a search that was given up for something newer.
+    given_up: Option<(bool, bool)>,
+    last_search: Option<Instant>,
     jobs: Receiver<Job>,
     pending: VecDeque<Job>,
 }
@@ -153,6 +164,9 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
                 data: None,
                 tags: None,
                 exchange_closed: false,
+                leagues: None,
+                given_up: None,
+                last_search: None,
                 jobs,
                 pending: VecDeque::new(),
             };
@@ -185,9 +199,20 @@ fn source() -> (bool, bool, String) {
     (settings.english, settings.global(), settings.private_league)
 }
 
-fn client() -> Client {
+fn client() -> Arc<Client> {
     let settings = settings::current();
-    Client::new(settings.host(), settings.lang()).expect("cannot start the trade client")
+    Arc::new(Client::new(settings.host(), settings.lang()).expect("cannot start the trade client"))
+}
+
+/// For the small lists at the start, which may be asked for right after each other.
+fn patiently<T>(ask: impl Fn() -> Result<T, trade::Error>) -> Result<T, trade::Error> {
+    match ask() {
+        Err(trade::Error::RateLimited { wait }) if wait <= Duration::from_secs(10) => {
+            std::thread::sleep(wait);
+            ask()
+        }
+        answer => answer,
+    }
 }
 
 /// The current challenge league comes before the permanent ones.
@@ -317,6 +342,33 @@ impl Worker {
         self.pending.iter().any(|job| !matches!(job, Job::Platform(Event::Tool { .. }) | Job::Leagues))
     }
 
+    /// Lets the user skip items without a request for each. False: a newer one came.
+    fn settle(&mut self) -> bool {
+        let hurry = self.last_search.replace(Instant::now()).is_some_and(|last| last.elapsed() < HURRY);
+        let start = Instant::now();
+        while hurry && start.elapsed() < SETTLE && !self.superseded() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        !self.superseded()
+    }
+
+    /// Asks the trade site, but gives up as soon as something newer is to be done. None: given up.
+    /// A request cannot be called back, so it ends on its own and counts for the limit.
+    fn ask<T: Send + 'static>(&mut self, call: impl FnOnce(&Client) -> T + Send + 'static) -> Option<T> {
+        if self.superseded() {
+            return None;
+        }
+        let (done, answer) = std::sync::mpsc::channel();
+        let client = self.client.clone();
+        std::thread::spawn(move || _ = done.send(call(&client)));
+        loop {
+            match answer.recv_timeout(Duration::from_millis(20)) {
+                Err(RecvTimeoutError::Timeout) if !self.superseded() => {}
+                answer => return answer.ok(),
+            }
+        }
+    }
+
     fn update(&self, change: impl FnOnce(&mut View)) {
         change(&mut self.view.lock().unwrap());
         self.ctx.request_repaint();
@@ -367,47 +419,100 @@ impl Worker {
         self.load_leagues(game);
     }
 
+    /// The site can take ten seconds for this list, and price checks must not wait for it.
     fn list_leagues(&mut self) {
+        static ASKING: AtomicBool = AtomicBool::new(false);
         // The client asks the site of the saved settings.
         self.reload();
-        for game in [Game::Poe1, Game::Poe2] {
-            let key = settings::current().league_key(game);
-            if known_leagues(&key).flatten().is_none() {
-                let ids = self.client.leagues(game).ok().map(|leagues| leagues.into_iter().map(|league| league.id).collect());
-                LEAGUES.lock().unwrap().insert(key, ids);
-                crate::window::redraw_settings();
-            }
+        if ASKING.swap(true, Ordering::AcqRel) {
+            return;
         }
+        std::thread::spawn(|| {
+            let client = client();
+            for game in [Game::Poe1, Game::Poe2] {
+                let key = settings::current().league_key(game);
+                if known_leagues(&key).flatten().is_none() {
+                    let ids = patiently(|| client.leagues(game)).ok().map(|leagues| leagues.into_iter().map(|league| league.id).collect());
+                    let mut all = LEAGUES.lock().unwrap();
+                    // The other thread may have had more luck.
+                    if ids.is_some() || !matches!(all.get(&key), Some(Some(_))) {
+                        all.insert(key, ids);
+                    }
+                    drop(all);
+                    crate::window::redraw_settings();
+                }
+            }
+            ASKING.store(false, Ordering::Release);
+        });
     }
 
+    /// Also on its own thread. The league that was picked last is used until the list is there.
     fn load_leagues(&mut self, game: Game) {
-        match self.client.leagues(game) {
-            Ok(leagues) => {
-                let settings = settings::current();
-                let mut leagues: Vec<String> = leagues.into_iter().map(|league| league.id).collect();
-                LEAGUES.lock().unwrap().insert(settings.league_key(game), Some(leagues.clone()));
-                if !settings.private_league.is_empty() && !leagues.contains(&settings.private_league) {
-                    leagues.push(settings.private_league.clone());
-                }
-                let last = settings.leagues.get(&settings.league_key(game)).filter(|last| leagues.contains(last));
-                let league = last.cloned().or_else(|| default_league(&leagues));
-                self.update(|view| {
-                    view.league = league;
-                    view.leagues = leagues;
-                });
+        let (done, waiting) = std::sync::mpsc::channel();
+        self.leagues = Some(waiting);
+        self.update(|view| view.league = settings::with(|settings| settings.leagues.get(&settings.league_key(game)).cloned()));
+        let (view, ctx, client, asked) = (self.view.clone(), self.ctx.clone(), client(), source());
+        std::thread::spawn(move || {
+            // Dropped at the end, which tells a search that waits.
+            let _done: Sender<()> = done;
+            let answer = patiently(|| client.leagues(game));
+            let mut view = view.lock().unwrap();
+            // Another game or another site by now.
+            if view.game != Some(game) || asked != source() {
+                return;
             }
-            Err(error) => self.update(|view| view.notice = Some(format!("{}: {}", t("리그 목록을 받지 못했습니다", "Cannot get the leagues"), explain(&error)))),
+            match answer {
+                Ok(leagues) => {
+                    let settings = settings::current();
+                    let mut leagues: Vec<String> = leagues.into_iter().map(|league| league.id).collect();
+                    LEAGUES.lock().unwrap().insert(settings.league_key(game), Some(leagues.clone()));
+                    if !settings.private_league.is_empty() && !leagues.contains(&settings.private_league) {
+                        leagues.push(settings.private_league.clone());
+                    }
+                    let last = settings.leagues.get(&settings.league_key(game)).filter(|last| leagues.contains(last));
+                    view.league = last.cloned().or_else(|| default_league(&leagues));
+                    view.leagues = leagues;
+                }
+                Err(error) => view.notice = Some(format!("{}: {}", t("리그 목록을 받지 못했습니다", "Cannot get the leagues"), explain(&error))),
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Waits until a league is known. None: there is none, or something newer is to be done.
+    fn wait_for_league(&mut self, game: Game) -> Option<String> {
+        let league = |worker: &Self| worker.view.lock().unwrap().league.clone();
+        // The last attempt may have failed while offline.
+        if self.leagues.as_ref().is_none_or(|waiting| waiting.try_recv() == Err(TryRecvError::Disconnected)) && league(self).is_none() {
+            self.load_leagues(game);
         }
+        while league(self).is_none() {
+            if self.superseded() {
+                return None;
+            }
+            if self.leagues.as_ref()?.recv_timeout(Duration::from_millis(50)) == Err(RecvTimeoutError::Disconnected) {
+                break;
+            }
+        }
+        league(self)
     }
 
     /// `held` is the key of the hotkey.
     fn price_check(&mut self, game: Game, held: u16) {
         self.reload();
+        let given_up = self.given_up.take();
         if self.data.as_ref().is_none_or(|(loaded, ..)| *loaded != game) {
             return;
         }
-        let Some(text) = crate::clipboard::copy_item(held) else { return };
-        self.check_text(text);
+        match crate::clipboard::copy_item(held) {
+            Some(text) => self.check_text(text),
+            // Nothing was under the cursor, so the last item is still the one to price.
+            None => {
+                if let Some((exchange, again)) = given_up.filter(|_| platform::overlay_visible()) {
+                    self.search(exchange, again);
+                }
+            }
+        }
     }
 
     fn check_text(&mut self, text: String) {
@@ -637,36 +742,31 @@ impl Worker {
     /// The exchange tag of a currency. Any failure means the normal search is used for this item.
     fn tag(&mut self, game: Game, name: &str) -> Option<Box<str>> {
         if self.tags.is_none() {
-            let items = self.client.static_items(game).ok()?;
+            let items = self.ask(move |client| patiently(|| client.static_items(game)))?.ok()?;
             self.tags = Some(items.into_iter().map(|item| (item.text.into(), item.id.into())).collect());
         }
         self.tags.as_ref()?.get(name).cloned()
     }
 
     fn search(&mut self, exchange: bool, again: bool) {
+        self.given_up = None;
+        if self.try_search(exchange, again).is_none() {
+            self.given_up = Some((exchange, again));
+            self.update(|view| view.search = Search::Idle);
+        }
+    }
+
+    /// None: given up, or there is nothing to search.
+    fn try_search(&mut self, exchange: bool, again: bool) -> Option<()> {
         let (game, league, query, stackable) = {
             let view = self.view.lock().unwrap();
-            let (Some(game), Some(filters)) = (view.game, &view.filters) else { return };
+            let (game, filters) = (view.game?, view.filters.as_ref()?);
             let stackable = view.item.as_ref().is_some_and(|item| item.stack_size.is_some());
             (game, view.league.clone(), filters.query(), stackable)
         };
-        let league = match league {
-            Some(league) => league,
-            // The first attempt may have failed while offline.
-            None => {
-                self.load_leagues(game);
-                match self.view.lock().unwrap().league.clone() {
-                    Some(league) => league,
-                    None => {
-                        self.update(|view| view.search = Search::Idle);
-                        return;
-                    }
-                }
-            }
-        };
+        let league = league.or_else(|| self.wait_for_league(game))?;
         if self.superseded() {
-            self.update(|view| view.search = Search::Idle);
-            return;
+            return None;
         }
         let host = settings::with(|settings| settings.host());
         let session = login::session(host);
@@ -682,17 +782,18 @@ impl Worker {
         // The league may be another one than at the last price check.
         self.refresh_rates();
         self.refresh_prices();
+        if !self.settle() {
+            return None;
+        }
 
         let tag = query.base_type.as_ref().filter(|_| exchange && stackable).and_then(|name| self.tag(game, name));
         if let Some(tag) = tag {
             let have = payments(game, &tag);
             let login_first = Search::Login { page: self.client.exchange_page(game, &league, &tag, &have) };
-            let search = if self.superseded() {
-                Search::Idle
-            } else if self.exchange_closed && !known {
+            let search = if self.exchange_closed && !known {
                 login_first
             } else {
-                match self.client.exchange(game, &league, &tag, &have) {
+                match self.ask(move |client| client.exchange(game, &league, &tag, &have))? {
                     Ok(offers) => Search::Offers(best_offers(offers)),
                     Err(trade::Error::Http { status: 401, .. }) => {
                         self.exchange_closed = true;
@@ -706,26 +807,25 @@ impl Worker {
                 }
             };
             self.update(|view| view.finish(search));
-            return;
+            return Some(());
         }
 
-        let result = match self.client.search(game, &league, &query) {
-            Ok(_) if self.superseded() => {
-                self.update(|view| view.search = Search::Idle);
-                return;
+        let page = self.client.search_page(game, &league, &query);
+        let result = match self.ask(move |client| client.search(game, &league, &query))? {
+            Ok(found) => {
+                let total = found.total;
+                self.ask(move |client| client.fetch(game, &found.id, &found.ids[..found.ids.len().min(10)]))?
+                    .map(|listings| (total, listings))
             }
-            Ok(found) => self
-                .client
-                .fetch(game, &found.id, &found.ids[..found.ids.len().min(10)])
-                .map(|listings| (found.total, listings, self.client.search_page(game, &league, &query))),
             Err(error) => Err(error),
         };
         self.update(|view| {
             view.finish(match result {
-                Ok((total, listings, page)) => Search::Done { total, page, listings },
+                Ok((total, listings)) => Search::Done { total, page, listings },
                 Err(error) => failed(&error, (!again).then_some(exchange)),
             });
         });
+        Some(())
     }
 }
 
@@ -810,6 +910,9 @@ mod tests {
             data: None,
             tags: None,
             exchange_closed: false,
+            leagues: None,
+            given_up: None,
+            last_search: None,
             jobs: std::sync::mpsc::channel().1,
             pending: VecDeque::new(),
         };
@@ -855,6 +958,44 @@ mod tests {
     }
 
     #[test]
+    fn a_new_price_check_ends_the_last_one() {
+        let (send, jobs) = std::sync::mpsc::channel();
+        let mut worker = Worker {
+            view: Shared::default(),
+            ctx: Context::default(),
+            client: client(),
+            source: source(),
+            rates: RateCache::default(),
+            economy: EconomyCache::default(),
+            data: None,
+            tags: None,
+            exchange_closed: false,
+            leagues: None,
+            given_up: None,
+            last_search: None,
+            jobs,
+            pending: VecDeque::new(),
+        };
+        assert_eq!(worker.ask(|_| 1), Some(1));
+        // The first search starts at once, the next one waits a moment.
+        let start = Instant::now();
+        assert!(worker.settle() && start.elapsed() < SETTLE);
+        assert!(worker.settle() && start.elapsed() >= SETTLE);
+        let slow = |_: &Client| std::thread::sleep(Duration::from_secs(3));
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            _ = send.send(Job::Platform(Event::PriceCheck { game: Game::Poe2, held: 0 }));
+        });
+        let start = Instant::now();
+        assert_eq!(worker.ask(slow), None);
+        assert!(start.elapsed() < Duration::from_millis(1000));
+        // Nothing more is asked for the old item, and the new one is next.
+        assert!(!worker.settle());
+        assert_eq!(worker.ask(|_| panic!("asked")), None::<()>);
+        assert!(matches!(worker.next_job(), Some(Job::Platform(Event::PriceCheck { .. }))));
+    }
+
+    #[test]
     fn exchange_offers() {
         assert_eq!(payments(Game::Poe1, "divine"), ["chaos"]);
         assert_eq!(payments(Game::Poe2, "regal"), ["divine", "exalted", "chaos"]);
@@ -889,6 +1030,9 @@ mod tests {
             data: None,
             tags: None,
             exchange_closed: false,
+            leagues: None,
+            given_up: None,
+            last_search: None,
             jobs: std::sync::mpsc::channel().1,
             pending: VecDeque::new(),
         };

@@ -121,6 +121,8 @@ impl Budget {
             }
         }
         if let Some(limits) = limits {
+            // A new rule also counts requests that are on their way, which the site has not seen yet.
+            let known = self.windows.iter().map(|w| &w.sent).max_by_key(|sent| sent.len()).cloned().unwrap_or_default();
             self.windows = limits
                 .into_iter()
                 .map(|(rule, max, width, penalty, used)| {
@@ -130,7 +132,7 @@ impl Budget {
                         .iter_mut()
                         .find(|w| w.rule == rule && w.width == width)
                         .map(|w| std::mem::take(&mut w.sent))
-                        .unwrap_or_default();
+                        .unwrap_or_else(|| known.clone());
                     // The response itself consumed a slot, even if the reported state lags.
                     while sent.front().is_some_and(|t| now.duration_since(*t) >= width) {
                         sent.pop_front();
@@ -271,6 +273,17 @@ mod tests {
         blocked(&l, &c, 62000);
         c.sleep(Duration::from_secs(62));
         l.reserve(Search, &c).unwrap();
+    }
+    #[test]
+    fn a_new_rule_counts_requests_on_their_way() {
+        let l = Limits::default();
+        let c = Fake::new();
+        l.update(Search, 200, &headers("5:5:60", "1:5:0"), &c);
+        l.reserve(Search, &c).unwrap();
+        l.reserve(Search, &c).unwrap();
+        // The answer to the first of the two names another rule and knows nothing of the second.
+        l.update(Search, 200, &headers("3:10:60", "2:10:0"), &c);
+        blocked(&l, &c, 12000);
     }
     #[test]
     fn retry_and_penalty() {

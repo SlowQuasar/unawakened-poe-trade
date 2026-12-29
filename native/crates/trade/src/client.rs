@@ -4,7 +4,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
-    sync::{LazyLock, Mutex},
+    sync::{Condvar, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -361,7 +361,32 @@ pub struct Client {
     agent: ureq::Agent,
     limits: &'static Limits,
     cache: Mutex<VecDeque<Entry>>,
-    session: Option<String>,
+    asking: Asking,
+    session: Mutex<Option<String>>,
+}
+
+type Key = (String, Option<String>);
+
+/// The requests that are on their way, by address and body.
+#[derive(Default)]
+struct Asking(Mutex<Vec<Key>>, Condvar);
+
+impl Asking {
+    /// Waits while the same request is on its way, because its answer will be in the cache.
+    fn enter(&self, key: Key) -> Asked<'_> {
+        let mut all = self.1.wait_while(self.0.lock().unwrap(), |all| all.contains(&key)).unwrap();
+        all.push(key.clone());
+        Asked(self, key)
+    }
+}
+
+struct Asked<'a>(&'a Asking, Key);
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap().retain(|key| *key != self.1);
+        self.0.1.notify_all();
+    }
 }
 
 /// The cookie that carries the session of the trade site.
@@ -432,12 +457,13 @@ impl Client {
             agent,
             limits,
             cache: Mutex::default(),
-            session: None,
+            asking: Asking::default(),
+            session: Mutex::default(),
         })
     }
     /// Who the next requests come from. Without a session they are those of a visitor.
-    pub fn set_session(&mut self, session: Option<String>) {
-        self.session = session;
+    pub fn set_session(&self, session: Option<String>) {
+        *self.session.lock().unwrap() = session;
     }
     pub fn leagues(&self, game: Game) -> Result<Vec<League>, Error> {
         let mut data: Results<League> =
@@ -578,6 +604,8 @@ impl Client {
             Game::Poe2 => "trade2",
         };
         let url = format!("https://{}/api/{api}/{path}", self.host);
+        // Somebody may have given up on it, and then asked again.
+        let _asked = self.asking.enter((url.clone(), body.clone()));
         // Fetch URLs identify the league through the server's search id.
         if let Some(entry) =
             self.cache.lock().unwrap().iter().find(|e| {
@@ -591,7 +619,7 @@ impl Client {
             Lang::En => "en-US",
         };
         // Redirects are not followed, so it goes to the trade site only.
-        let cookie = self.session.as_ref().map(|session| format!("{SESSION}={session}"));
+        let cookie = self.session.lock().unwrap().as_ref().map(|session| format!("{SESSION}={session}"));
         self.limits.reserve(endpoint, &Real)?;
         let mut response = match &body {
             Some(data) => {
@@ -654,6 +682,22 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_same_request_waits_for_the_first() {
+        let asking = Asking::default();
+        let key = |url: &str| (url.to_owned(), None);
+        let first = asking.enter(key("a"));
+        drop(asking.enter(key("b")));
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| drop(asking.enter(key("a"))));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!second.is_finished());
+            drop(first);
+            second.join().unwrap();
+        });
+        assert!(asking.0.lock().unwrap().is_empty());
+    }
+
     /// Asks the real trade sites, so only by hand.
     #[test]
     #[ignore]
@@ -661,7 +705,7 @@ mod tests {
         for host in [KAKAO, GLOBAL] {
             println!("{host}: {:?}", account(host, &"0".repeat(32)));
             for session in [None, Some("0".repeat(32))] {
-                let mut client = Client::new(host, Lang::En).unwrap();
+                let client = Client::new(host, Lang::En).unwrap();
                 client.set_session(session);
                 println!("  leagues: {:?}", client.leagues(Game::Poe2).map(|leagues| leagues.len()));
                 std::thread::sleep(Duration::from_secs(6));
