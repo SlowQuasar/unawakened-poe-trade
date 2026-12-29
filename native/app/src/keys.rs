@@ -23,6 +23,8 @@ static HOTKEYS: Mutex<Vec<(i32, Hotkey)>> = Mutex::new(Vec::new());
 static THREAD: AtomicU32 = AtomicU32::new(0);
 /// Modifiers that we told the game are up while the user still holds them.
 static LIFTED: AtomicU8 = AtomicU8::new(0);
+/// Modifiers that a program pressed, such as the Ctrl of our Ctrl+V. Letting go of those lifts nothing.
+static TYPED: AtomicU8 = AtomicU8::new(0);
 
 #[derive(Debug, PartialEq)]
 enum Verdict {
@@ -76,6 +78,18 @@ fn modifier(key: VIRTUAL_KEY) -> u8 {
     }
 }
 
+/// What `LIFTED` and `TYPED` become when the modifier `part` moves. `was_down`: before that, for everyone.
+fn track(part: u8, injected: bool, up: bool, was_down: bool, lifted: u8, typed: u8) -> (u8, u8) {
+    match (injected, up) {
+        // The user moved it, so the keyboard state is right again.
+        (false, _) => (lifted & !part, typed & !part),
+        (true, false) if !was_down => (lifted, typed | part),
+        (true, true) if typed & part != 0 => (lifted, typed & !part),
+        (true, true) if was_down => (lifted | part, typed),
+        _ => (lifted, typed),
+    }
+}
+
 fn down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.0.into()) < 0 }
 }
@@ -126,6 +140,7 @@ fn run() {
             let busy = WATCHER.with_borrow(|watcher| !watcher.0.is_empty());
             if wanted && hook.is_none() {
                 LIFTED.store(0, Ordering::Release);
+                TYPED.store(0, Ordering::Release);
                 hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0).inspect_err(|error| eprintln!("cannot watch the keys: {error}")).ok();
             } else if !wanted && !busy && let Some(hook) = hook.take() {
                 let _ = UnhookWindowsHookEx(hook);
@@ -152,15 +167,15 @@ fn swallows(event: &KBDLLHOOKSTRUCT) -> bool {
     let key = VIRTUAL_KEY(event.vkCode as u16);
     let up = event.flags.contains(LLKHF_UP);
     let part = modifier(key);
-    if event.flags.contains(LLKHF_INJECTED) {
-        // Ours, or those of a mouse program, which the registered hotkeys handle.
-        if up && part != 0 && down(key) {
-            LIFTED.fetch_or(part, Ordering::AcqRel);
-        }
-        return false;
-    }
+    let injected = event.flags.contains(LLKHF_INJECTED);
     if part != 0 {
-        LIFTED.fetch_and(!part, Ordering::AcqRel);
+        // Only this thread changes them.
+        let (lifted, typed) = track(part, injected, up, down(key), LIFTED.load(Ordering::Acquire), TYPED.load(Ordering::Acquire));
+        LIFTED.store(lifted, Ordering::Release);
+        TYPED.store(typed, Ordering::Release);
+    }
+    // Injected keys are ours, or those of a mouse program, which the registered hotkeys handle.
+    if part != 0 || injected {
         return false;
     }
     let held = held();
@@ -216,6 +231,41 @@ mod tests {
         assert_eq!(watcher.judge(D, false, true, CTRL, &all), Verdict::Pass);
         assert_eq!(watcher.judge(D, true, true, CTRL, &all), Verdict::Pass);
         assert_eq!(watcher.judge(0x57, false, false, CTRL, &all), Verdict::Pass);
+    }
+
+    /// Goes through typed keys like the hook does. `state`: the modifiers that are down for everyone.
+    fn type_keys(keys: &[(VIRTUAL_KEY, bool)], state: &mut u8) -> (u8, u8) {
+        let mut tracked = (0, 0);
+        for (key, up) in keys {
+            let part = modifier(*key);
+            if part != 0 {
+                tracked = track(part, true, *up, *state & part != 0, tracked.0, tracked.1);
+                *state = if *up { *state & !part } else { *state | part };
+            }
+        }
+        tracked
+    }
+
+    #[test]
+    fn a_typed_command_leaves_no_modifier_behind() {
+        let release = [(VK_SHIFT, true), (VK_MENU, true), (VK_CONTROL, true)];
+        for text in ["/hideout", "@last ty", "/invite @last", "hello"] {
+            for send in [true, false] {
+                let keys = crate::chat::script(text, send).1;
+                // After F5, D must walk again.
+                let mut state = 0;
+                assert_eq!(type_keys(&keys, &mut state), (0, 0), "{text}");
+                assert_eq!(state, 0);
+                // After Ctrl+F5, Ctrl is still held until the user lets go of it.
+                let keys = [&release[..], &keys].concat();
+                let (lifted, typed) = type_keys(&keys, &mut { CTRL });
+                assert_eq!((lifted, typed), (CTRL, 0), "{text}");
+                assert_eq!(track(CTRL, false, true, false, lifted, typed), (0, 0));
+            }
+        }
+        // The Ctrl+C of a price check with Alt+E: only Alt is lifted.
+        let copy = [(VK_MENU, true), (VK_CONTROL, false), (VK_C, false), (VK_C, true), (VK_CONTROL, true)];
+        assert_eq!(type_keys(&copy, &mut { ALT }), (ALT, 0));
     }
 
     #[test]

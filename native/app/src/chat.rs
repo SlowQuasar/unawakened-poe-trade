@@ -13,7 +13,7 @@ use crate::clipboard::{self, CF_UNICODETEXT};
 const LAST: &str = "@last";
 
 /// What to paste, and the keys as (key, released).
-fn script(text: &str, send: bool) -> (String, Vec<(VIRTUAL_KEY, bool)>) {
+pub fn script(text: &str, send: bool) -> (String, Vec<(VIRTUAL_KEY, bool)>) {
     let mut keys = Vec::new();
     let tap = |keys: &mut Vec<_>, key| keys.extend([(key, false), (key, true)]);
     let with_ctrl = |keys: &mut Vec<_>, key| keys.extend([(VK_CONTROL, false), (key, false), (key, true), (VK_CONTROL, true)]);
