@@ -566,6 +566,7 @@ fn resistance_rows(item: &ParsedItem, lines: &[StatLine], tick: bool, range: f64
         line: StatLine {
             text: format!("{text} +{value}%"),
             kind: StatKind::Pseudo,
+            affix: None,
             tier: None,
             trade_ids: vec![format!("pseudo.pseudo_total_{id}resistance")],
             roll: Some(Roll { value, range: None }),
@@ -863,6 +864,7 @@ pub mod tests {
         StatLine {
             text: format!("생명력 최대치 {value:+}"),
             kind: StatKind::Explicit,
+            affix: None,
             tier: Some(5),
             trade_ids: vec!["explicit.stat_1".into()],
             roll: Some(Roll { value, range }),

@@ -1,8 +1,8 @@
-use std::sync::mpsc::Sender;
+use std::sync::{Arc, mpsc::Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use egui::{self, Align, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
-use core_types::StatKind;
+use egui::{self, Align, Color32, CornerRadius, FontId, Frame, Galley, Id, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
+use core_types::{Affix, StatKind, StatLine};
 use item::{ParsedItem, Rarity};
 use trade::{Listing, Offer, Status};
 
@@ -31,6 +31,8 @@ pub const ERROR: Color32 = Color32::from_rgb(240, 130, 115);
 const INSTANT: Color32 = Color32::from_rgb(127, 196, 138);
 const CORRUPTED: Color32 = Color32::from_rgb(245, 101, 101);
 const UNIQUE: Color32 = Color32::from_rgb(224, 138, 78);
+const PREFIX: Color32 = Color32::from_rgb(144, 205, 244);
+const SUFFIX: Color32 = Color32::from_rgb(246, 178, 132);
 const SIDE: i8 = 14;
 const NUMBER_WIDTH: f32 = 48.0;
 const MARK_WIDTH: f32 = 44.0;
@@ -43,6 +45,11 @@ pub struct Overlay {
     icons: Option<(Option<core_types::Game>, Icons)>,
     styled: bool,
     revision: u64,
+    /// A new version that waits for a restart. Only looked up with a new item, so that the line of it
+    /// does not push the window down under the mouse.
+    update: Option<String>,
+    /// The version the user does not want to hear about again.
+    later: Option<String>,
     fields: Fields,
     board: Board,
     toggle: crate::settings_ui::ToggleKey,
@@ -305,6 +312,45 @@ fn header(ui: &mut Ui, view: &View, icons: &Icons, picked: &mut Option<String>) 
     });
 }
 
+/// Says under the header that a new version waits for a restart. Returns true when that can wait.
+fn update_line(ui: &mut Ui, version: &str) -> bool {
+    const FILL: Color32 = Color32::from_rgb(38, 84, 66);
+    const RESTART: Color32 = Color32::from_rgb(56, 120, 94);
+    const QUIET: Color32 = Color32::from_rgb(190, 220, 205);
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(bar, 0.0, FILL);
+    // Down into a tray: it is already fetched.
+    let at = |x: f32, y: f32| bar.left_center() + vec2(20.0 + x, y);
+    for line in [[at(0.0, -6.0), at(0.0, 2.5)], [at(-3.5, -1.0), at(0.0, 2.5)], [at(3.5, -1.0), at(0.0, 2.5)], [at(-5.5, 6.0), at(5.5, 6.0)]] {
+        painter.line_segment(line, Stroke::new(1.8, INSTANT));
+    }
+    let text = match t("ko", "en") {
+        "en" => format!("{version} is ready"),
+        _ => format!("새 버전 {version} 준비됨"),
+    };
+    painter.text(at(16.0, 0.0), egui::Align2::LEFT_CENTER, text, FontId::proportional(13.0), TEXT);
+
+    let button = |ui: &mut Ui, text: &str, color, fill| {
+        let text = RichText::new(text).size(12.5).color(color);
+        ui.add(egui::Button::new(text).fill(fill).stroke(Stroke::NONE).min_size(vec2(0.0, 20.0))).clicked()
+    };
+    let area = egui::UiBuilder::new().max_rect(bar.with_max_x(bar.right() - 8.0)).layout(Layout::right_to_left(Align::Center));
+    ui.scope_builder(area, |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        // Not a cross: it would be right under the one that closes the window.
+        let later = button(ui, t("나중에", "Later"), QUIET, FILL);
+        if button(ui, t("다시 시작", "Restart"), TEXT, RESTART) {
+            crate::update::restart();
+        }
+        if button(ui, t("변경 내용", "What's new"), QUIET, FILL) {
+            platform::open_page(&format!("{}/releases/tag/v{version}", crate::update::REPOSITORY));
+        }
+        later
+    })
+    .inner
+}
+
 /// What is searched for, and whether corrupted items count.
 fn name_bar(ui: &mut Ui, item: &ParsedItem, filters: &mut Filters) {
     let color = match item.rarity {
@@ -456,7 +502,7 @@ fn check(ui: &mut Ui, enabled: &mut bool, usable: bool, text: String, tint: Opti
 fn property_row(ui: &mut Ui, fields: &mut Fields, index: usize, row: &mut PropertyRow) {
     let numbers = Some((&mut row.min, &mut row.max, row.value));
     let id = Id::unique(("property", index));
-    filter_row(ui, fields, id, row.property.text(row.value), None, &mut row.enabled, true, numbers, |_| {});
+    filter_row(ui, fields, id, row.property.text(row.value), None, &mut row.enabled, true, numbers, Labels::none());
 }
 
 fn mark_style(mark: Mark) -> (Color32, &'static str) {
@@ -524,58 +570,165 @@ fn unique_picker(ui: &mut Ui, item: &ParsedItem, candidates: &[(String, String)]
     picked
 }
 
-/// Where a modifier comes from, as a small label.
-fn tag(ui: &mut Ui, kind: StatKind) {
-    let plain = Color32::TRANSPARENT;
-    let (text, fill, color) = match kind {
-        StatKind::Pseudo => (t("유사 속성", "pseudo"), BUTTON, TEXT),
-        StatKind::Explicit => (t("부여된 속성", "explicit"), plain, FAINT),
-        StatKind::Implicit => (t("고정 속성", "implicit"), plain, FAINT),
+/// The headings of the modifiers, in the order they are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    Total,
+    Pseudo,
+    Enchant,
+    Rune,
+    Skill,
+    Imbued,
+    Implicit,
+    Unique,
+    Prefix,
+    Suffix,
+    Both,
+    /// The game did not say what it is.
+    Explicit,
+}
+
+impl Group {
+    fn of(line: &StatLine) -> Self {
+        match (line.kind, line.affix) {
+            (StatKind::Pseudo, _) => Self::Pseudo,
+            (StatKind::Enchant, _) => Self::Enchant,
+            (StatKind::Rune, _) => Self::Rune,
+            (StatKind::Skill, _) => Self::Skill,
+            (StatKind::Imbued, _) => Self::Imbued,
+            (StatKind::Implicit, _) => Self::Implicit,
+            (_, Some(Affix::Unique)) => Self::Unique,
+            (_, Some(Affix::Prefix)) => Self::Prefix,
+            (_, Some(Affix::Suffix)) => Self::Suffix,
+            (_, Some(Affix::Both)) => Self::Both,
+            (_, None) => Self::Explicit,
+        }
+    }
+
+    fn style(self) -> (&'static str, Color32) {
+        match self {
+            Self::Total => (t("합계", "Totals"), TEXT),
+            Self::Pseudo => (t("유사 속성", "Pseudo"), TEXT),
+            Self::Enchant => (t("인챈트", "Enchant"), Color32::from_rgb(195, 218, 254)),
+            Self::Rune => (t("룬", "Rune"), Color32::from_rgb(129, 230, 217)),
+            Self::Skill => (t("스킬", "Skill"), MUTED),
+            Self::Imbued => (t("각인된", "Imbued"), MUTED),
+            Self::Implicit => (t("고정", "Implicit"), MUTED),
+            Self::Unique => (t("고유", "Unique"), UNIQUE),
+            Self::Prefix => (t("접두어", "Prefix"), PREFIX),
+            Self::Suffix => (t("접미어", "Suffix"), SUFFIX),
+            Self::Both => (t("접두어 + 접미어", "Prefix + suffix"), MUTED),
+            Self::Explicit => (t("부여된 속성", "Explicit"), MUTED),
+        }
+    }
+
+    /// How many modifiers there are, which may have several lines each.
+    fn count(self, item: &ParsedItem) -> Option<usize> {
+        let affix = match self {
+            Self::Prefix => Affix::Prefix,
+            Self::Suffix => Affix::Suffix,
+            _ => return None,
+        };
+        Some(item.modifiers.iter().filter(|modifier| modifier.affix() == Some(affix)).count())
+    }
+}
+
+fn heading(ui: &mut Ui, group: Group, item: &ParsedItem) {
+    let (name, color) = group.style();
+    ui.add_space(7.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 3.0), vec2(3.0, 14.0)), CornerRadius::same(1), color);
+    let write = |x: f32, text: &str, size: f32, color: Color32| {
+        painter.text(pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, text, FontId::proportional(size), color).right()
+    };
+    let mut end = write(rect.left() + 10.0, name, 13.0, color);
+    if let Some(count) = group.count(item) {
+        end = write(end + 6.0, &count.to_string(), 12.0, MUTED);
+    }
+    painter.hline(end + 8.0..=rect.right(), rect.center().y, Stroke::new(1.0, LINE));
+}
+
+/// What a modifier is besides its group, as a small label.
+fn special(kind: StatKind) -> Option<(&'static str, Color32, Color32)> {
+    Some(match kind {
         StatKind::Fractured => (t("분열된", "fractured"), Color32::from_rgb(251, 211, 141), Color32::BLACK),
-        StatKind::Enchant => (t("인챈트", "enchant"), Color32::from_rgb(195, 218, 254), Color32::BLACK),
         StatKind::Crafted => (t("제작된", "crafted"), Color32::from_rgb(49, 130, 206), Color32::WHITE),
         StatKind::Desecrated => (t("훼손된", "desecrated"), Color32::from_rgb(47, 133, 90), Color32::WHITE),
-        StatKind::Rune => (t("룬", "rune"), Color32::from_rgb(44, 122, 123), Color32::WHITE),
-        StatKind::Skill => (t("스킬", "skill"), plain, FAINT),
         StatKind::Veiled => (t("장막", "veiled"), Color32::from_rgb(85, 60, 154), Color32::WHITE),
-        StatKind::Imbued => (t("각인된", "imbued"), plain, FAINT),
-    };
-    let side = if fill == plain { 0 } else { 4 };
-    Frame::new().fill(fill).corner_radius(3).inner_margin(Margin::symmetric(side, 0)).show(ui, |ui| {
-        ui.label(RichText::new(text).small().color(color));
-    });
+        _ => return None,
+    })
+}
+
+/// The labels between a modifier and its numbers.
+struct Labels {
+    special: Option<(Arc<Galley>, Color32)>,
+    tier: Option<Arc<Galley>>,
+}
+
+impl Labels {
+    fn new(ui: &Ui, line: &StatLine) -> Self {
+        let layout = |text: String, color| ui.painter().layout_no_wrap(text, FontId::proportional(12.0), color);
+        Self {
+            special: special(line.kind).map(|(text, fill, color)| (layout(text.into(), color), fill)),
+            tier: line.tier.map(|tier| layout(format!("T{tier}"), if tier == 1 { WARNING } else { MUTED })),
+        }
+    }
+
+    fn none() -> Self {
+        Self { special: None, tier: None }
+    }
+
+    fn width(&self) -> f32 {
+        let special = self.special.as_ref().map_or(0.0, |(text, _)| text.size().x + 14.0);
+        special + self.tier.as_ref().map_or(0.0, |text| text.size().x + 6.0)
+    }
+
+    fn show(self, ui: &mut Ui) {
+        let (rect, _) = ui.allocate_exact_size(vec2(self.width(), 24.0), Sense::hover());
+        let mut x = rect.left();
+        let at = |x: f32, text: &Galley| pos2(x, rect.center().y - text.size().y / 2.0);
+        if let Some((text, fill)) = self.special {
+            let size = text.size() + vec2(8.0, 2.0);
+            ui.painter().rect_filled(Rect::from_min_size(at(x, &text) - vec2(0.0, 1.0), size), CornerRadius::same(3), fill);
+            x += size.x + 6.0;
+            ui.painter().galley(at(x - size.x - 2.0, &text), text, TEXT);
+        }
+        if let Some(text) = self.tier {
+            ui.painter().galley(at(x, &text), text, TEXT);
+        }
+    }
 }
 
 fn stat_row(ui: &mut Ui, fields: &mut Fields, id: Id, row: &mut StatRow, map: bool) {
     let searchable = row.searchable();
     let numbers = row.value().filter(|_| searchable).map(|value| (&mut row.min, &mut row.max, value));
-    let (kind, tier) = (row.line.kind, row.line.tier);
+    let labels = Labels::new(ui, &row.line);
     let key = map.then(|| mark_key(&row.line.text));
-    filter_row(ui, fields, id, row.line.text.clone(), key, &mut row.enabled, searchable, numbers, |ui| {
-        tag(ui, kind);
-        if let Some(tier) = tier {
-            let top = if tier == 1 { WARNING } else { FAINT };
-            ui.label(RichText::new(format!("{} {tier}", t("티어", "tier"))).small().color(top));
-        }
-    });
+    filter_row(ui, fields, id, row.line.text.clone(), key, &mut row.enabled, searchable, numbers, labels);
 }
 
-fn filter_rows(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
+fn filter_rows(ui: &mut Ui, item: &ParsedItem, filters: &mut Filters, fields: &mut Fields) {
     ui.spacing_mut().item_spacing.y = 0.0;
     // Keeps the numbers clear of the scroll bar.
     ui.set_max_width(ui.available_width() - 8.0);
     for (index, row) in filters.properties.iter_mut().enumerate().filter(|(_, row)| !row.property.is_basic()) {
         property_row(ui, fields, index, row);
     }
-    for (index, row) in filters.totals.iter_mut().enumerate() {
-        stat_row(ui, fields, Id::unique(("total", index)), row, false);
-    }
-    for (index, row) in filters.stats.iter_mut().enumerate() {
-        stat_row(ui, fields, Id::unique(("stat", index)), row, filters.map);
+    let totals = filters.totals.iter_mut().enumerate().map(|(index, row)| (Group::Total, ("total", index), row));
+    let stats = filters.stats.iter_mut().enumerate().map(|(index, row)| (Group::of(&row.line), ("stat", index), row));
+    let mut rows: Vec<_> = totals.chain(stats).collect();
+    rows.sort_by_key(|(group, ..)| *group);
+    let mut last = None;
+    for (group, id, row) in rows {
+        if last.replace(group) != Some(group) {
+            heading(ui, group, item);
+        }
+        stat_row(ui, fields, Id::unique(id), row, filters.map && group != Group::Total);
     }
 }
 
-/// `mark` is the key of a map modifier, which the user can rate. `below` adds the second line.
+/// `mark` is the key of a map modifier, which the user can rate.
 #[allow(clippy::too_many_arguments)]
 fn filter_row(
     ui: &mut Ui,
@@ -586,23 +739,23 @@ fn filter_row(
     enabled: &mut bool,
     searchable: bool,
     numbers: Option<(&mut Option<f64>, &mut Option<f64>, f64)>,
-    below: impl FnOnce(&mut Ui),
+    labels: Labels,
 ) {
-    ui.add_space(5.0);
+    ui.add_space(3.0);
     // The numbers stand beside the first line of the text.
     ui.horizontal_top(|ui| {
         let gap = ui.spacing().item_spacing.x;
         let rating = mark.as_ref().and_then(|key| settings::with(|settings| settings.map_marks.get(key).copied()));
         let mark_width = if mark.is_some() { MARK_WIDTH + gap } else { 0.0 };
-        let width = ui.available_width() - 2.0 * NUMBER_WIDTH - 1.0 - mark_width - gap;
+        let labels_width = if labels.width() > 0.0 { labels.width() + gap } else { 0.0 };
+        let width = ui.available_width() - 2.0 * NUMBER_WIDTH - 1.0 - mark_width - labels_width - gap;
         ui.allocate_ui_with_layout(vec2(width, 24.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
             check(ui, enabled, searchable, label, rating.map(|mark| mark_style(mark).0));
-            ui.horizontal(|ui| {
-                ui.add_space(23.0);
-                below(ui);
-            });
         });
+        if labels_width > 0.0 {
+            labels.show(ui);
+        }
         if let Some(key) = mark
             && mark_button(ui, rating)
         {
@@ -623,9 +776,7 @@ fn filter_row(
             }
         }
     });
-    ui.add_space(5.0);
-    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0, LINE));
-    ui.add_space(1.0);
+    ui.add_space(3.0);
 }
 
 /// Listings of one seller at one price count once, so nobody can fill the list.
@@ -1076,7 +1227,7 @@ fn search_row(ui: &mut Ui, filters: &mut Filters, search: &Search, fields: &mut 
 
 impl Overlay {
     pub fn new(view: Shared, jobs: Sender<Job>) -> Self {
-        Self { view, jobs, icons: None, styled: false, revision: 0, fields: Fields::default(), board: Board::default(), toggle: Default::default() }
+        Self { view, jobs, icons: None, styled: false, revision: 0, update: None, later: None, fields: Fields::default(), board: Board::default(), toggle: Default::default() }
     }
 
     /// The parts of the board that were drawn last.
@@ -1135,6 +1286,7 @@ impl Overlay {
         if new_item {
             fields.editing = None;
             fields.collapsed = false;
+            self.update = crate::update::ready().filter(|version| self.later.as_ref() != Some(version));
             ui.memory_mut(|m| m.stop_text_input());
         }
 
@@ -1142,6 +1294,11 @@ impl Overlay {
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             header(ui, view, icons, &mut picked);
+            if let Some(version) = &self.update
+                && update_line(ui, version)
+            {
+                self.later = self.update.take();
+            }
             Frame::new().inner_margin(SIDE).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -1176,7 +1333,7 @@ impl Overlay {
                     if new_item {
                         area = area.vertical_scroll_offset(0.0);
                     }
-                    area.auto_shrink([false, true]).show(ui, |ui| filter_rows(ui, filters, fields));
+                    area.auto_shrink([false, true]).show(ui, |ui| filter_rows(ui, item, filters, fields));
                 }
                 search = search_row(ui, filters, &view.search, fields);
                 if results(ui, view, icons) {
@@ -1319,6 +1476,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn modifiers_are_grouped_by_what_the_game_calls_them() {
+        let group = |kind, affix| Group::of(&StatLine { kind, affix, ..line(3.0, None, Better::Higher) });
+        // A crafted suffix is still a suffix, and an implicit modifier of a unique is not a unique one.
+        assert_eq!(group(StatKind::Crafted, Some(Affix::Suffix)), Group::Suffix);
+        assert_eq!(group(StatKind::Implicit, None), Group::Implicit);
+        assert_eq!(group(StatKind::Explicit, None), Group::Explicit);
+        let mut groups = [Group::Suffix, Group::Implicit, Group::Prefix, Group::Unique, Group::Total];
+        groups.sort();
+        assert_eq!(groups, [Group::Total, Group::Implicit, Group::Unique, Group::Prefix, Group::Suffix]);
+
+        let mut item = sample(Game::Poe1, Rarity::Rare, "반지");
+        for header in ["{ Prefix Modifier }", "{ 접두어 속성 부여 }", "{ Suffix Modifier }"] {
+            // Two lines of one modifier count once.
+            let lines = vec![String::new(); 2];
+            item.modifiers.push(item::Modifier { header: Some(header.into()), kind: item::ModifierKind::Explicit, lines });
+        }
+        assert_eq!((Group::Prefix.count(&item), Group::Suffix.count(&item), Group::Unique.count(&item)), (Some(2), Some(1), None));
+    }
+
     fn offers() -> Vec<Offer> {
         [("divine", 1.0, 180.0), ("divine", 1.0, 175.0), ("chaos", 7.0, 2.0)]
             .map(|(have, have_amount, want_amount)| Offer {
@@ -1361,6 +1538,31 @@ mod tests {
             assert!(timed || !ctx.has_requested_repaint(), "must settle instead of repainting forever");
             assert!(queue.try_recv().is_err());
         }
+    }
+
+    #[test]
+    fn an_update_can_wait() {
+        let ctx = egui::Context::default();
+        let mut overlay = Overlay::new(Shared::new(loaded(Search::Idle).into()), mpsc::channel().0);
+        frame(&ctx, vec![], |ui| overlay.ui(ui));
+        overlay.update = Some("2026.12.5".into());
+        // "Later" is the last button of the line, which is right under the header.
+        let mut at = pos2(0.0, 0.0);
+        frame(&ctx, vec![], |ui| {
+            at = pos2(ui.max_rect().right() - 24.0, 1.0 + 32.0 + 14.0);
+            overlay.ui(ui)
+        });
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)]] {
+            assert!(overlay.update.is_some());
+            frame(&ctx, events, |ui| overlay.ui(ui));
+        }
+        assert_eq!((overlay.update, overlay.later.as_deref()), (None, Some("2026.12.5")));
     }
 
     #[test]
@@ -1522,6 +1724,8 @@ mod tests {
             Overlay::new(Shared::new(view.into()), mpsc::channel().0)
         };
         for (name, game, data, file) in [
+            ("amulet", Game::Poe1, "data/poe1/ko", "rare-amulet-anointed-crafted.txt"),
+            ("cloak", Game::Poe1, "data/poe1/ko", "unique-body-cloak-of-flame.txt"),
             ("rare", Game::Poe2, "data/poe2/ko", "poe2/rare-belt-rawhide.txt"),
             ("unique", Game::Poe1, "data/poe1/ko", "3.30-unique-corrupted-implicit-kaoms-primacy.txt"),
             ("gloves", Game::Poe2, "data/poe2/ko", "poe2/rare-gloves-armour.txt"),
@@ -1532,7 +1736,13 @@ mod tests {
             ("currency", Game::Poe2, "data/poe2/ko", "poe2/currency-gnawed-rib.txt"),
         ] {
             let mut overlay = load(game, data, file);
-            crate::snapshot::save(name, &mut |ui| overlay.ui(ui), [575, 850], 1.25);
+            if name == "gloves" {
+                // The line of an update comes with the next item, and there is none here.
+                (overlay.revision, overlay.update) = (1, Some("2026.12.5".into()));
+            }
+            // Tall enough for every group.
+            let height = if name == "amulet" { 1300 } else { 850 };
+            crate::snapshot::save(name, &mut |ui| overlay.ui(ui), [575, height], 1.25);
         }
         for (name, search) in [
             ("running", Search::Running(Instant::now() - Duration::from_millis(1240))),

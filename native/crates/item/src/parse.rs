@@ -1,5 +1,5 @@
 use crate::{Details, Equipment, GameData, details, poe1, poe2};
-use core_types::{Game, Lang};
+use core_types::{Affix, Game, Lang};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rarity {
@@ -33,6 +33,19 @@ pub struct Modifier {
     pub header: Option<String>,
     pub lines: Vec<String>,
     pub kind: ModifierKind,
+}
+impl Modifier {
+    pub fn affix(&self) -> Option<Affix> {
+        // The name and the tags behind it could hold the same words.
+        let header = self.header.as_deref()?.split(['"', '(', '—']).next()?;
+        [
+            (Affix::Prefix, "접두어", "Prefix"),
+            (Affix::Suffix, "접미어", "Suffix"),
+            (Affix::Unique, "고유", "Unique"),
+        ]
+        .into_iter()
+        .find_map(|(affix, ko, en)| (header.contains(ko) || header.contains(en)).then_some(affix))
+    }
 }
 #[derive(Debug)]
 pub struct ParsedItem {

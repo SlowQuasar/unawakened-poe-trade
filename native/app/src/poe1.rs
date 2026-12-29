@@ -189,6 +189,7 @@ pub fn totals(lines: &[StatLine], unique: bool, tick: bool, range: f64) -> Vec<S
             line: StatLine {
                 text: text.replace('#', &value.to_string()),
                 kind: StatKind::Pseudo,
+                affix: None,
                 tier: None,
                 trade_ids: vec![format!("pseudo.{id}")],
                 roll: Some(Roll { value, range: None }),

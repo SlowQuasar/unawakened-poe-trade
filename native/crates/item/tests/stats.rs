@@ -1,4 +1,4 @@
-use core_types::{Better, Game::*, Roll, StatKind};
+use core_types::{Affix, Better, Game::*, Roll, StatKind};
 use item::{GameData, ModifierKind, Rarity::*, StatData, match_stats, parse};
 use std::{fs, path::Path};
 
@@ -181,6 +181,10 @@ Mystery -1.5(-1.2--2.4)%
     assert_eq!(lines[1].roll, Some(Roll { value: 32., range: Some((27.,37.)) }));
     assert_eq!(lines[1].better, Better::Higher);
     assert_eq!(lines[1].tier, None);
+    assert_eq!((lines[0].affix, lines[1].affix), (Some(Affix::Prefix), Some(Affix::Prefix)));
+    // The same stat from both kinds is one line.
+    let both = parse(&raw.replace("Prefix Modifier (Tier: 4)", "Suffix Modifier (Tier: 4)"), Poe1, &data).unwrap();
+    assert_eq!(match_stats(&both, &stats)[1].affix, Some(Affix::Both));
     assert!(lines[2].trade_ids.is_empty());
     assert_eq!(lines[2].text, "Mystery -1.5%");
     assert_eq!(lines[2].roll, Some(Roll { value: -1.5, range: Some((-2.4,-1.2)) }));
@@ -233,4 +237,22 @@ fn poe2_choices() {
     // Two modifiers share this text; the belt has its own.
     assert_eq!(ids("허리띠", "생가죽 허리띠", "{ 접미어 속성 부여 }\n호신부 슬롯 +1개").0, ["explicit.stat_2582079000"]);
     assert_eq!(ids("반지", "황금 반지", "{ 접미어 속성 부여 }\n호신부 슬롯 +1개").0, ["explicit.stat_554899692"]);
+}
+
+#[test]
+fn headers_say_prefix_suffix_or_unique() {
+    let affix = |header: &str| {
+        item::Modifier { header: Some(header.into()), lines: vec![], kind: item::ModifierKind::Explicit }.affix()
+    };
+    for (header, expected) in [
+        ("{ 접두어 속성 부여 \"퉁퉁한\" (등급: 3) — 생명력 }", Some(Affix::Prefix)),
+        ("{ 대가의 제작 접미어 속성 부여 \"- 제작\" — 원소 }", Some(Affix::Suffix)),
+        ("{ 분열된 접두어 속성 부여 }", Some(Affix::Prefix)),
+        ("{ 바알 고유 속성 }", Some(Affix::Unique)),
+        ("{ 고정 속성 부여 — 능력치 }", None),
+        ("{ Desecrated Suffix Modifier \"of Prefix\" (Tier: 1) }", Some(Affix::Suffix)),
+        ("{ Implicit Modifier — Unique }", None),
+    ] {
+        assert_eq!(affix(header), expected, "{header}");
+    }
 }

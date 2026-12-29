@@ -1,6 +1,6 @@
 use crate::source::{Reader, Text};
 use crate::{DataSet, ModifierKind, ParsedItem, Rarity};
-use core_types::{Better, Game, Roll, StatKind, StatLine};
+use core_types::{Affix, Better, Game, Roll, StatKind, StatLine};
 use serde_json::Value;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -391,6 +391,7 @@ pub fn match_stats(item: &ParsedItem, data: &StatData) -> Vec<StatLine> {
     for modifier in &item.modifiers {
         let (kind, key) = kind(modifier.kind);
         let tier = modifier.header.as_deref().and_then(tier);
+        let affix = modifier.affix();
         let mut lines = modifier.lines.as_slice();
         while !lines.is_empty() {
             for n in (1..=lines.len().min(data.max_lines)).rev() {
@@ -424,10 +425,13 @@ pub fn match_stats(item: &ParsedItem, data: &StatData) -> Vec<StatLine> {
                     if prev.tier != tier {
                         prev.tier = None;
                     }
+                    if prev.affix != affix {
+                        prev.affix = prev.affix.and(affix).map(|_| Affix::Both);
+                    }
                 } else {
                     result.push(StatLine {
                         text: parsed.text.replace("(...)", "").replace("()", ""),
-                        kind, tier, trade_ids: hit.ids, roll: hit.roll,
+                        kind, affix, tier, trade_ids: hit.ids, roll: hit.roll,
                         better: hit.better, inverted: hit.inverted, negated: hit.negated,
                     });
                 }

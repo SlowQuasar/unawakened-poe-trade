@@ -36,6 +36,7 @@ pub struct StatLine {
     /// The line as the player sees it, without roll ranges.
     pub text: String,
     pub kind: StatKind,
+    pub affix: Option<Affix>,
     /// Modifier tier from the "(Tier: 6)" header.
     pub tier: Option<u32>,
     /// Empty when the line is not known to the trade site. Several ids mean "any of these".
@@ -46,6 +47,16 @@ pub struct StatLine {
     pub inverted: bool,
     /// The text says "14% reduced" while `roll` holds -14. Show the number without its sign.
     pub negated: bool,
+}
+
+/// What the header of a modifier calls it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Affix {
+    Prefix,
+    Suffix,
+    /// The same stat from a prefix and a suffix, added up.
+    Both,
+    Unique,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
