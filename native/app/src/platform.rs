@@ -748,8 +748,10 @@ unsafe fn set_visible(state: &State, visible: bool) {
     }
 }
 
-/// Programs are started with addresses of at most about this much.
+/// Browsers are started with addresses of at most about this much.
 pub const LONGEST_ADDRESS: usize = 2000;
+/// explorer.exe silently cuts off the rest of a longer address.
+const LONGEST_FOR_EXPLORER: usize = 259;
 
 fn redirect(url: &str) -> String {
     // Our addresses are encoded and have none of these, so nothing can end the string early.
@@ -757,10 +759,46 @@ fn redirect(url: &str) -> String {
     format!("<!doctype html><meta charset=\"utf-8\"><title>Unawakened PoE Trade</title><script>location.replace(\"{url}\")</script>")
 }
 
+/// Asks the desktop, which has no administrator rights, to open something.
+fn open_from_desktop(target: &str) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::core::{BSTR, Interface};
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        // The interfaces must be gone before COM is closed.
+        let opened = (|| {
+            let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+            let (nothing, mut window) = (VARIANT::default(), 0);
+            let desktop = windows.FindWindowSW(&nothing, &nothing, SWC_DESKTOP, &mut window, SWFO_NEEDDISPATCH)?;
+            let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+            let view: IDispatch = browser.QueryActiveShellView()?.GetItemObject(SVGIO_BACKGROUND)?;
+            let shell: IShellDispatch2 = view.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
+            shell.ShellExecute(&BSTR::from(target), &nothing, &nothing, &nothing, &VARIANT::from(SW_SHOWNORMAL.0))
+        })();
+        CoUninitialize();
+        opened
+    }
+}
+
 /// Opens the default browser through the desktop, so it does not inherit our administrator rights.
 pub fn open_page(url: &str) {
-    // A search with many conditions is longer than that. A small page in between has no such limit.
-    let file = (url.len() > LONGEST_ADDRESS).then(|| std::env::temp_dir().join("unawakened-poe-trade.html"));
+    let url = url.to_owned();
+    // COM wants a thread of its own, and the desktop may take a moment.
+    std::thread::spawn(move || {
+        if url.len() <= LONGEST_ADDRESS {
+            match open_from_desktop(&url) {
+                Ok(()) => return,
+                Err(error) => eprintln!("the desktop did not open the page: {error}"),
+            }
+        }
+        open_with_explorer(&url);
+    });
+}
+
+fn open_with_explorer(url: &str) {
+    // A small page in between has no limit.
+    let file = (url.len() > LONGEST_FOR_EXPLORER).then(|| std::env::temp_dir().join("unawakened-poe-trade.html"));
     if let Some(file) = &file
         && let Err(error) = std::fs::write(file, redirect(url))
     {
@@ -1081,6 +1119,16 @@ mod tests {
         let page = redirect("https://a.test/x?q=%7B%22a%22%7D");
         assert!(page.contains("location.replace(\"https://a.test/x?q=%7B%22a%22%7D\")"), "{page}");
         assert!(!redirect("https://a.test/\"</script>").contains("test/\"</"));
+    }
+
+    /// Opens the addresses in the file PAGES for real, so only by hand.
+    #[test]
+    #[ignore]
+    fn opens_from_desktop() {
+        for url in std::fs::read_to_string(std::env::var("PAGES").unwrap()).unwrap().lines() {
+            open_from_desktop(url).unwrap();
+            std::thread::sleep(Duration::from_millis(700));
+        }
     }
 
     /// Opens two pages in the real browser, so only by hand. PAGE is the start of an address that logs what it is asked for.
