@@ -5,7 +5,7 @@ from pathlib import Path
 from PIL import Image
 
 ASSETS = Path(__file__).resolve().parents[1] / 'native/app/assets'
-# Must be the same in ui.rs.
+# Must be the same in ui/style.rs.
 SIZE, COLUMNS = 40, 16
 
 def get(url):
