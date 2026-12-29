@@ -6,6 +6,7 @@ mod clipboard;
 mod data;
 mod filters;
 mod font;
+mod login;
 mod notice;
 mod platform;
 mod poe1;
@@ -21,9 +22,16 @@ mod window;
 mod worker;
 
 fn main() {
+    let mut arguments = std::env::args().skip(1);
+    if arguments.next().as_deref() == Some(login::ARGUMENT) {
+        settings::load();
+        let shown = login::browser::run(&arguments.next().unwrap_or_default());
+        std::process::exit(if shown { 0 } else { 2 });
+    }
     // A second one would count its requests separately and break the limit of the trade site.
     let Some(_running) = settings::only_one() else { return };
     settings::load();
+    login::load();
     update::start();
     window::run();
 }

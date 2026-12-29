@@ -19,6 +19,7 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+webview2-com = "0.39"
 
 [dependencies.windows]
 version = "0.62"
@@ -28,6 +29,7 @@ features = [
   "UI_Notifications",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_System_Com",
   "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",

@@ -4,6 +4,7 @@ use egui::{Align, Button, Color32, Event, Frame, Id, Key, Layout, Margin, Rect, 
 
 use core_types::Game;
 
+use crate::login;
 use crate::platform;
 use crate::settings::{
     self, COMMANDS, Command, Hotkey, LONGEST_SEARCH, Mark, RANGES, SEARCHES, Search, SearchList, Settings, TOOLS, Tool, ZOOMS, t,
@@ -152,6 +153,35 @@ fn pressed(events: &[Event]) -> Option<Option<Hotkey>> {
 fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.label(label);
     ui.horizontal(add);
+    ui.add_space(12.0);
+}
+
+/// The login on the trade site. It works at once, it is not one of the settings to save.
+fn account(ui: &mut Ui, host: &'static str) {
+    let login = login::get(host);
+    ui.label(t("거래소 로그인", "Trade site login"));
+    ui.horizontal(|ui| match &login {
+        Some(login) => {
+            ui.label(if login.account.is_empty() { t("로그인됨", "Logged in") } else { &login.account });
+            if ui.button(t("로그아웃", "Log out")).clicked() {
+                login::forget(host);
+            }
+        }
+        None => {
+            let open = login::window() == login::Window::Open;
+            let text = if open { t("로그인 창이 열려 있습니다", "The login window is open") } else { t("로그인", "Log in") };
+            if ui.add_enabled(!open, Button::new(text).min_size(vec2(96.0, 28.0))).clicked() {
+                login::open(host);
+            }
+        }
+    });
+    if login::window() == login::Window::Failed {
+        ui.colored_label(ERROR, login::failed());
+    }
+    hint(ui, t(
+        "재화 교환 시세를 볼 때 필요합니다. 인증은 거래소와 카카오 화면에서 직접 하고, 앱은 로그인 상태만 이 컴퓨터에 암호화해 저장합니다. 로그인하면 검색 가능 횟수가 조금 줄어들 수 있습니다.",
+        "Needed for the prices of the currency exchange. You log in on the pages of the trade site; the app only keeps the session, encrypted on this computer. Fewer searches per minute may be allowed.",
+    ));
     ui.add_space(12.0);
 }
 
@@ -431,6 +461,7 @@ impl Screen {
                 draft.global_site = true;
             }
         });
+        account(ui, draft.host());
         field(ui, t("화면 크기", "Window size"), |ui| stepper(ui, &mut draft.zoom, 10, ZOOMS));
         ui.checkbox(&mut draft.restore_clipboard, t("클립보드 복원", "Restore the clipboard"));
         hint(ui, t("가격 확인이나 채팅 명령을 쓴 뒤 원래 복사해 둔 글을 되돌립니다.", "Puts back the text you had copied before a price check or a chat command."));

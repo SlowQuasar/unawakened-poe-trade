@@ -11,6 +11,7 @@ use item::{GameData, ParsedItem, Rarity, StatData};
 use trade::{Client, Economy, Listing, Offer};
 
 use crate::filters::Filters;
+use crate::login;
 use crate::platform::{self, Event};
 use crate::quotes::{self, Prediction, Prices, Wanted};
 use crate::settings::{self, Tool, t};
@@ -29,6 +30,8 @@ pub enum Search {
     },
     /// Currency exchange offers, grouped by currency, the best price first.
     Offers(Vec<Offer>),
+    /// The exchange only answers people who are logged in. `page` shows it in the browser.
+    Login { page: String },
     Failed(String),
     /// The trade site takes no more requests before `until`.
     Limited {
@@ -130,6 +133,8 @@ struct Worker {
     data: Option<(Game, GameData, StatData)>,
     /// Exchange tags by item name, fetched when the first stackable item is checked.
     tags: Option<HashMap<Box<str>, Box<str>>>,
+    /// The exchange refused us as a visitor, so it is not asked again until there is a login.
+    exchange_closed: bool,
     jobs: Receiver<Job>,
     pending: VecDeque<Job>,
 }
@@ -147,6 +152,7 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
                 economy: EconomyCache::default(),
                 data: None,
                 tags: None,
+                exchange_closed: false,
                 jobs,
                 pending: VecDeque::new(),
             };
@@ -662,6 +668,10 @@ impl Worker {
             self.update(|view| view.search = Search::Idle);
             return;
         }
+        let host = settings::with(|settings| settings.host());
+        let session = login::session(host);
+        let known = session.is_some();
+        self.client.set_session(session);
         let started = Instant::now();
         self.update(|view| {
             // Goes on counting from when the item was read.
@@ -675,11 +685,23 @@ impl Worker {
 
         let tag = query.base_type.as_ref().filter(|_| exchange && stackable).and_then(|name| self.tag(game, name));
         if let Some(tag) = tag {
+            let have = payments(game, &tag);
+            let login_first = Search::Login { page: self.client.exchange_page(game, &league, &tag, &have) };
             let search = if self.superseded() {
                 Search::Idle
+            } else if self.exchange_closed && !known {
+                login_first
             } else {
-                match self.client.exchange(game, &league, &tag, &payments(game, &tag)) {
+                match self.client.exchange(game, &league, &tag, &have) {
                     Ok(offers) => Search::Offers(best_offers(offers)),
+                    Err(trade::Error::Http { status: 401, .. }) => {
+                        self.exchange_closed = true;
+                        if known {
+                            // The trade site has ended this session.
+                            login::forget(host);
+                        }
+                        login_first
+                    }
                     Err(error) => failed(&error, (!again).then_some(exchange)),
                 }
             };
@@ -787,6 +809,7 @@ mod tests {
             economy: EconomyCache::default(),
             data: None,
             tags: None,
+            exchange_closed: false,
             jobs: std::sync::mpsc::channel().1,
             pending: VecDeque::new(),
         };
@@ -845,5 +868,50 @@ mod tests {
         let offers = (0..12).map(|n| offer("divine", f64::from(n))).chain([offer("chaos", 5.0)]).collect();
         let kept = best_offers(offers);
         assert_eq!((kept.len(), kept[9].have_amount, kept[10].have_amount), (11, 9.0, 5.0));
+    }
+
+    /// Asks the real trade site, so only by hand.
+    #[test]
+    #[ignore]
+    fn currency_needs_a_login_or_a_normal_search() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/poe2/ko");
+        let (data, stats) = (GameData::load(&folder).unwrap(), StatData::load(&folder).unwrap());
+        let text = std::fs::read_to_string(folder.join("../../../samples/ko/poe2/currency-divine-orb.txt")).unwrap();
+        let item = item::parse(&text, Game::Poe2, &data).unwrap();
+        let filters = Filters::new(&item, item::match_stats(&item, &stats));
+        let mut worker = Worker {
+            view: Shared::default(),
+            ctx: Context::default(),
+            client: client(),
+            source: source(),
+            rates: RateCache::default(),
+            economy: EconomyCache::default(),
+            data: None,
+            tags: None,
+            exchange_closed: false,
+            jobs: std::sync::mpsc::channel().1,
+            pending: VecDeque::new(),
+        };
+        worker.update(|view| {
+            (view.game, view.league) = (Some(Game::Poe2), Some("Conquerors of Wraeclast".into()));
+            (view.item, view.filters) = (Some(item), Some(filters));
+        });
+        worker.search(true, false);
+        let answer = match &worker.view.lock().unwrap().search {
+            Search::Login { page } => page.clone(),
+            Search::Offers(offers) => format!("open, {} offers", offers.len()),
+            _ => panic!("no answer"),
+        };
+        println!("exchange: {answer}");
+        worker.search(false, false);
+        let view = worker.view.lock().unwrap();
+        match &view.search {
+            Search::Done { total, listings, page } => {
+                println!("{total} found, {page}");
+                listings.iter().for_each(|listing| println!("{:?} x{}", listing.price, listing.stack));
+                assert!(!listings.is_empty());
+            }
+            _ => panic!("no answer"),
+        }
     }
 }

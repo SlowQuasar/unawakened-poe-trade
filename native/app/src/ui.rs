@@ -9,6 +9,7 @@ use trade::{Listing, Offer, Status};
 use crate::board::{Action, Board};
 use crate::filters::{Filters, Property, PropertyRow, StatRow, currencies, times};
 use crate::font::bold;
+use crate::login;
 use crate::platform;
 use crate::quotes;
 use crate::settings::{self, Mark, mark_key, t};
@@ -1039,6 +1040,28 @@ fn results(ui: &mut Ui, view: &View, icons: &Icons) -> bool {
         Search::Failed(error) => {
             ui.colored_label(ERROR, error);
         }
+        Search::Login { page } => {
+            ui.label(t("재화 교환 시세를 보려면 거래소 로그인이 필요합니다.", "The currency exchange needs a login on the trade site."));
+            ui.label(muted(t(
+                "로그인한 뒤 다시 가격을 확인하세요. 일반 검색은 로그인 없이 되지만 실제 시세와 많이 다를 수 있습니다.",
+                "Log in, then check the price again. The listings need no login, but their prices may be far off.",
+            )));
+            if login::window() == login::Window::Failed {
+                ui.colored_label(ERROR, login::failed());
+            }
+            return ui
+                .horizontal(|ui| {
+                    if ui.button(t("로그인", "Log in")).clicked() {
+                        login::open(settings::with(|settings| settings.host()));
+                        platform::hide_overlay();
+                    }
+                    if ui.button(t("브라우저에서 교환 보기", "Open the exchange")).clicked() {
+                        platform::open_page(page);
+                    }
+                    ui.button(t("일반 검색으로 찾기", "Search the listings instead")).clicked()
+                })
+                .inner;
+        }
         Search::Offers(offers) if offers.is_empty() => {
             ui.label(muted(t("교환소에 매물이 없습니다.", "The exchange has no offers.")));
             return ui.button(t("일반 검색으로 찾기", "Search the listings instead")).clicked();
@@ -1521,6 +1544,7 @@ mod tests {
             View { candidates: vec![("가".into(), "A".into())], filters: None, ..loaded(Search::Idle) },
             View { rates: Some(Rates { league: "Standard".into(), values: vec![("chaos", 180.0)] }), ..loaded(Search::Running(Instant::now())) },
             loaded(Search::Offers(vec![])),
+            loaded(Search::Login { page: String::new() }),
             loaded(Search::Offers(offers())),
             loaded(Search::Done { total: 0, page: String::new(), listings: vec![] }),
             loaded(Search::Done { total: 120, page: String::new(), listings: listings() }),
@@ -1744,6 +1768,9 @@ mod tests {
             let height = if name == "amulet" { 1300 } else { 850 };
             crate::snapshot::save(name, &mut |ui| overlay.ui(ui), [575, height], 1.25);
         }
+        let mut overlay = load(Game::Poe2, "data/poe2/ko", "poe2/currency-gnawed-rib.txt");
+        overlay.view.lock().unwrap().search = Search::Login { page: String::new() };
+        crate::snapshot::save("login", &mut |ui| overlay.ui(ui), [575, 400], 1.25);
         for (name, search) in [
             ("running", Search::Running(Instant::now() - Duration::from_millis(1240))),
             ("limited", Search::Limited { until: Instant::now() + Duration::from_secs(8), again: Some(true) }),

@@ -361,7 +361,28 @@ pub struct Client {
     agent: ureq::Agent,
     limits: &'static Limits,
     cache: Mutex<VecDeque<Entry>>,
+    session: Option<String>,
 }
+
+/// The cookie that carries the session of the trade site.
+pub const SESSION: &str = "POESESSID";
+
+/// The name of the account that is logged in with this session, if there is one.
+pub fn account(host: &str, session: &str) -> Result<Option<String>, Error> {
+    let url = format!("https://{host}/api/profile");
+    let response = agent(Duration::from_secs(15)).get(&url).header("Cookie", format!("{SESSION}={session}")).call();
+    let mut response = response.map_err(|error| Error::Network(error.to_string()))?;
+    let status = response.status();
+    if status.as_u16() == 401 {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(Error::Http { status: status.as_u16(), message: status.to_string() });
+    }
+    let profile: Value = response.body_mut().read_json().map_err(|error| Error::Parse(error.to_string()))?;
+    Ok(Some(profile["name"].as_str().unwrap_or_default().to_owned()))
+}
+
 /// Gets a file from another site, following its redirects. Never over plain HTTP.
 pub fn download(url: &str, limit: u64) -> Result<Vec<u8>, Error> {
     let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
@@ -411,7 +432,12 @@ impl Client {
             agent,
             limits,
             cache: Mutex::default(),
+            session: None,
         })
+    }
+    /// Who the next requests come from. Without a session they are those of a visitor.
+    pub fn set_session(&mut self, session: Option<String>) {
+        self.session = session;
     }
     pub fn leagues(&self, game: Game) -> Result<Vec<League>, Error> {
         let mut data: Results<League> =
@@ -484,6 +510,16 @@ impl Client {
         Ok(offers)
     }
 
+    /// The bulk exchange in a browser, where the user may be logged in.
+    pub fn exchange_page(&self, game: Game, league: &str, want_tag: &str, have: &[&str]) -> String {
+        let site = match game {
+            Game::Poe1 => "trade/exchange",
+            Game::Poe2 => "trade2/exchange/poe2",
+        };
+        let query = json!({"exchange":{"status":{"option":"online"},"have":have,"want":[want_tag]}});
+        format!("https://{}/{site}/{}?q={}", self.host, encode(league), encode(&query.to_string()))
+    }
+
     /// The page that shows a search in a browser. It carries the whole search, because the site only
     /// remembers the ids of searches that were made by somebody who is logged in.
     pub fn search_page(&self, game: Game, league: &str, query: &Query) -> String {
@@ -554,15 +590,28 @@ impl Client {
             Lang::Ko => "ko-KR",
             Lang::En => "en-US",
         };
+        // Redirects are not followed, so it goes to the trade site only.
+        let cookie = self.session.as_ref().map(|session| format!("{SESSION}={session}"));
         self.limits.reserve(endpoint, &Real)?;
         let mut response = match &body {
-            Some(data) => self
-                .agent
-                .post(&url)
-                .header("Accept-Language", lang)
-                .header("Content-Type", "application/json")
-                .send(data.as_str()),
-            None => self.agent.get(&url).header("Accept-Language", lang).call(),
+            Some(data) => {
+                let mut request = self
+                    .agent
+                    .post(&url)
+                    .header("Accept-Language", lang)
+                    .header("Content-Type", "application/json");
+                if let Some(cookie) = &cookie {
+                    request = request.header("Cookie", cookie);
+                }
+                request.send(data.as_str())
+            }
+            None => {
+                let mut request = self.agent.get(&url).header("Accept-Language", lang);
+                if let Some(cookie) = &cookie {
+                    request = request.header("Cookie", cookie);
+                }
+                request.call()
+            }
         }
         .map_err(|e| Error::Network(e.to_string()))?;
         let status = response.status().as_u16();
@@ -605,6 +654,20 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Asks the real trade sites, so only by hand.
+    #[test]
+    #[ignore]
+    fn an_unknown_session_is_a_visitor() {
+        for host in [KAKAO, GLOBAL] {
+            println!("{host}: {:?}", account(host, &"0".repeat(32)));
+            for session in [None, Some("0".repeat(32))] {
+                let mut client = Client::new(host, Lang::En).unwrap();
+                client.set_session(session);
+                println!("  leagues: {:?}", client.leagues(Game::Poe2).map(|leagues| leagues.len()));
+                std::thread::sleep(Duration::from_secs(6));
+            }
+        }
+    }
     #[test]
     fn query() {
         assert_eq!(encode("A /+"), "A%20%2F%2B");
@@ -697,6 +760,11 @@ mod offline {
             let sent = percent_encoding::percent_decode_str(page.split_once("?q=").unwrap().1).decode_utf8().unwrap();
             assert_eq!(sent, query.body(game));
         }
+        let page = c.exchange_page(Game::Poe2, "HC Test", "divine", &["chaos"]);
+        let (start, sent) = page.split_once("?q=").unwrap();
+        assert_eq!(start, "https://poe.kakaogames.com/trade2/exchange/poe2/HC%20Test");
+        let sent: Value = serde_json::from_slice(&percent_encoding::percent_decode_str(sent).collect::<Vec<u8>>()).unwrap();
+        assert_eq!(sent, json!({"exchange":{"status":{"option":"online"},"have":["chaos"],"want":["divine"]}}));
     }
 
     #[test]
