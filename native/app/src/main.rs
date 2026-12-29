@@ -16,6 +16,7 @@ mod settings;
 mod settings_ui;
 #[cfg(test)]
 mod snapshot;
+mod stash_regex;
 mod ui;
 mod update;
 mod window;

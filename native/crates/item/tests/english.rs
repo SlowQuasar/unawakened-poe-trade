@@ -38,15 +38,6 @@ fn an_unidentified_unique_gets_its_choices() {
 }
 
 #[test]
-fn maps_have_modifiers_to_mark() {
-    let list = item::DataSet::folder(Path::new("../../data/poe1/ko")).map_modifiers().unwrap();
-    assert!(list.len() > 200 && list.iter().any(|text| text == "지역에 고유 보스 #마리 등장" || text.contains("고유 보스")));
-    assert!(list.is_sorted());
-    let list = item::DataSet::folder(Path::new("../../data/poe2/ko")).map_modifiers().unwrap();
-    assert!(list.len() > 50 && list.iter().any(|text| text == "몬스터의 원소 저항 #%"), "{}", list.len());
-}
-
-#[test]
 fn data_inside_the_program_reads_the_same() {
     let folder = Path::new("../../data/poe1/ko");
     let read = |name| &*fs::read(folder.join(name)).unwrap().leak();

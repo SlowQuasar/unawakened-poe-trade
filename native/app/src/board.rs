@@ -384,7 +384,7 @@ pub mod tests {
     const SCREEN: Rect = Rect { min: Pos2::ZERO, max: pos2(1600.0, 900.0) };
 
     pub fn saved() -> Settings {
-        let search = |name: &str, text: &str, key: &str| Search { name: name.into(), text: text.into(), key: key.parse().ok() };
+        let search = |name: &str, text: &str, key: &str| Search { name: name.into(), text: text.into(), key: key.parse().ok(), made: None };
         let maps = vec![
             search("RF는 못 도는 옵션", "\"!및.*감|재생|급회\"", "F3"),
             search("", "\"!및.*감|재생|대치.-(9|1[0-2])%|급회|의 막|력의 4\\d%|강탈|신성|의심\"", "Ctrl + F3"),

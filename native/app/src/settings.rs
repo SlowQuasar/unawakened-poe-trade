@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use core_types::{Game, Lang};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::stash_regex::{self, Recipe};
+
 pub const RANGES: std::ops::RangeInclusive<u32> = 0..=50;
 pub const ZOOMS: std::ops::RangeInclusive<u32> = 80..=200;
 
@@ -149,6 +151,9 @@ pub struct Search {
     pub text: String,
     #[serde(deserialize_with = "usable_key")]
     pub key: Option<Hotkey>,
+    /// How the text was put together, unless it was written by hand.
+    #[serde(deserialize_with = "stash_regex::usable", skip_serializing_if = "Option::is_none")]
+    pub made: Option<Recipe>,
 }
 
 impl Search {
@@ -234,45 +239,6 @@ fn usable_keys<'de, D: Deserializer<'de>>(from: D) -> Result<[Option<Hotkey>; TO
     Ok(std::array::from_fn(|index| texts.get(index)?.as_ref()?.parse().ok()))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mark {
-    Danger,
-    Warning,
-    Good,
-}
-
-impl Mark {
-    /// Clicking goes through all of them and back to none.
-    pub fn next(mark: Option<Self>) -> Option<Self> {
-        match mark {
-            None => Some(Self::Danger),
-            Some(Self::Danger) => Some(Self::Warning),
-            Some(Self::Warning) => Some(Self::Good),
-            Some(Self::Good) => None,
-        }
-    }
-}
-
-/// The text of a modifier without its numbers, so every roll has the same mark.
-pub fn mark_key(text: &str) -> String {
-    let mut key = String::new();
-    let mut number = false;
-    for c in text.chars() {
-        let part = c.is_ascii_digit() || c == '#' || number && c == '.';
-        if part && !number {
-            if key.ends_with(['+', '-']) {
-                key.pop();
-            }
-            key.push('#');
-        } else if !part {
-            key.push(c);
-        }
-        number = part;
-    }
-    key
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -312,8 +278,6 @@ pub struct Settings {
     pub ready_notice: bool,
     pub auto_update: bool,
     pub commands: Vec<Command>,
-    /// How dangerous the user finds a map modifier, by `mark_key`.
-    pub map_marks: BTreeMap<String, Mark>,
     /// The league picked last, by site and game.
     pub leagues: BTreeMap<String, String>,
 }
@@ -342,7 +306,6 @@ impl Settings {
             ready_notice: true,
             auto_update: true,
             commands: vec![Command::new("/hideout", "F5"), Command::new("/exit", "F9")],
-            map_marks: BTreeMap::new(),
             leagues: BTreeMap::new(),
         }
     }
@@ -481,6 +444,7 @@ fn from_electron(text: &str) -> Option<Settings> {
             name: text(&entry["name"]),
             text: text(&entry["text"]),
             key: entry["hotkey"].as_str().and_then(|key| key.parse().ok()),
+            made: None,
         });
         let entries: Vec<_> = entries.filter(|search| !search.text.is_empty()).collect();
         if !entries.is_empty() {
@@ -491,21 +455,6 @@ fn from_electron(text: &str) -> Option<Settings> {
                 shown: widget["wmWants"] == "show",
                 keys: widget["enableHotkeys"] != false,
             });
-        }
-    }
-    if let Some(maps) = widgets.iter().find(|widget| widget["wmType"] == "item-check").map(|widget| &widget["maps"]) {
-        // It has three sets of marks, written as three letters; the one in use counts.
-        let profile = maps["profile"].as_u64().unwrap_or(1).saturating_sub(1) as usize;
-        for stat in maps["selectedStats"].as_array().into_iter().flatten() {
-            let mark = match stat["decision"].as_str().and_then(|marks| marks.as_bytes().get(profile)) {
-                Some(b'd') => Mark::Danger,
-                Some(b'w') => Mark::Warning,
-                Some(b'g') => Mark::Good,
-                _ => continue,
-            };
-            if let Some(text) = stat["matcher"].as_str() {
-                new.map_marks.insert(mark_key(text), mark);
-            }
         }
     }
     let price = widgets.iter().find(|widget| widget["wmType"] == "price-check")?;
@@ -654,8 +603,7 @@ mod tests {
             "commands":[{"text":"/hideout","hotkey":"F5","send":true},{"text":"@last ty","hotkey":null,"send":false},{"text":"/a","hotkey":"F5"}],
             "widgets":[{"wmType":"menu","anchor":{"pos":"tl","x":2.5,"y":9}},{"wmType":"stash-search","wmTitle":"Map rolling","wmWants":"show","anchor":{"pos":"br","x":43.5,"y":12.75},"enableHotkeys":true,"entries":[
                 {"id":1,"name":"RF","text":"\"!및.*감|력의 4\\d%\"","hotkey":"F3"},{"id":2,"name":"","text":"","hotkey":null}]},
-              {"wmType":"stash-search","wmTitle":"Off","enableHotkeys":false,"entries":[{"id":1,"name":"","text":"Fossil","hotkey":"F4"}]},{"wmType":"item-check","maps":{"profile":2,"selectedStats":[
-                {"matcher":"플레이어의 방어도 #% 감폭","decision":"dw-"},{"matcher":"지역에 고유 보스 2마리 등장","decision":"-s-"}]}},{"wmType":"price-check","hotkey":"E","hotkeyHold":"Alt","hotkeyLocked":"Ctrl + Alt + D","searchStatRange":0,"showSeller":false}]}"#;
+              {"wmType":"stash-search","wmTitle":"Off","enableHotkeys":false,"entries":[{"id":1,"name":"","text":"Fossil","hotkey":"F4"}]},{"wmType":"price-check","hotkey":"E","hotkeyHold":"Alt","hotkeyLocked":"Ctrl + Alt + D","searchStatRange":0,"showSeller":false}]}"#;
         let new = from_electron(old).unwrap();
         assert_eq!((new.english, new.global_site, new.range, new.zoom), (false, true, 0, 140));
         assert_eq!((new.price_key.to_string(), new.toggle_key.to_string()), ("Alt + E".into(), "Alt + F2".into()));
@@ -665,10 +613,9 @@ mod tests {
         assert_eq!((new.show_seller, new.restore_clipboard, new.auto_update), (false, true, true));
         let commands: Vec<_> = new.commands.iter().map(|c| (c.text.as_str(), c.key.is_some(), c.send)).collect();
         assert_eq!(commands, [("/hideout", true, true), ("@last ty", false, false), ("/a", false, true)]);
-        assert_eq!(new.map_marks, BTreeMap::from([(mark_key("플레이어의 방어도 30% 감폭"), Mark::Warning)]));
         assert!(from_electron("{}").is_none());
 
-        let rf = Search { name: "RF".into(), text: r#""!및.*감|력의 4\d%""#.into(), key: "F3".parse().ok() };
+        let rf = Search { name: "RF".into(), text: r#""!및.*감|력의 4\d%""#.into(), key: "F3".parse().ok(), made: None };
         let fossil = Search { text: "Fossil".into(), key: "F4".parse().ok(), ..Default::default() };
         let anchor = Anchor { pos: Corner::Br, x: 43.5, y: 12.75 };
         let maps = SearchList { title: "Map rolling".into(), entries: vec![rf.clone()], anchor, ..Default::default() };
@@ -696,6 +643,16 @@ mod tests {
     }
 
     #[test]
+    fn a_made_search_survives_the_disk() {
+        let recipe = Recipe { exclude: ["MapA".to_string()].into(), least: [("pack".to_string(), 20)].into(), ..Default::default() };
+        let search = Search { text: "a".into(), made: Some(recipe), ..Default::default() };
+        assert_eq!(serde_json::from_str::<Search>(&serde_json::to_string(&search).unwrap()).unwrap(), search);
+        // From a version that knows more; the text still works.
+        let read: Search = serde_json::from_str(r#"{"text":"b","made":{"kind":"chart"}}"#).unwrap();
+        assert_eq!((read.text.as_str(), read.made), ("b", None));
+    }
+
+    #[test]
     fn numbers_the_hotkeys() {
         let search = |text: &str, key: &str| Search { text: text.into(), key: key.parse().ok(), ..Default::default() };
         let list = |entries| SearchList { entries, ..Default::default() };
@@ -709,14 +666,6 @@ mod tests {
         assert_eq!(settings.typed(5), None);
         let many = Settings { searches: vec![list(vec![Search::default(); 70]); 3], ..Settings::new() }.repaired();
         assert_eq!(many.searches.iter().map(|list| list.entries.len()).collect::<Vec<_>>(), [70, 30, 0]);
-    }
-
-    #[test]
-    fn marks_ignore_the_roll() {
-        assert_eq!(mark_key("Players have -12% to all maximum Resistances"), "Players have #% to all maximum Resistances");
-        assert_eq!(mark_key("+0.5 to 10 x-ray."), "# to # x-ray.");
-        assert_eq!(mark_key("피해 +#%"), mark_key("피해 25%"));
-        assert_eq!(mark_key(""), "");
     }
 
     #[test]

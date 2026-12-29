@@ -12,7 +12,7 @@ use crate::font::bold;
 use crate::login;
 use crate::platform;
 use crate::quotes;
-use crate::settings::{self, Mark, mark_key, t};
+use crate::settings::{self, t};
 use crate::worker::{Job, Rates, Search, Shared, View};
 
 // The colours of the Electron version.
@@ -25,19 +25,18 @@ const STRIPE: Color32 = Color32::from_rgb(55, 65, 83);
 const BORDER: Color32 = BAR;
 pub const TEXT: Color32 = Color32::from_rgb(237, 242, 247);
 pub const MUTED: Color32 = Color32::from_rgb(160, 174, 192);
-const FAINT: Color32 = Color32::from_rgb(113, 128, 150);
+pub const FAINT: Color32 = Color32::from_rgb(113, 128, 150);
 /// Marks what is chosen.
 pub const GOLD: Color32 = Color32::from_rgb(203, 213, 224);
 pub const ERROR: Color32 = Color32::from_rgb(240, 130, 115);
-const INSTANT: Color32 = Color32::from_rgb(127, 196, 138);
+pub const INSTANT: Color32 = Color32::from_rgb(127, 196, 138);
 const CORRUPTED: Color32 = Color32::from_rgb(245, 101, 101);
 const UNIQUE: Color32 = Color32::from_rgb(224, 138, 78);
-const PREFIX: Color32 = Color32::from_rgb(144, 205, 244);
-const SUFFIX: Color32 = Color32::from_rgb(246, 178, 132);
+pub const PREFIX: Color32 = Color32::from_rgb(144, 205, 244);
+pub const SUFFIX: Color32 = Color32::from_rgb(246, 178, 132);
 const SIDE: i8 = 14;
 const NUMBER_WIDTH: f32 = 48.0;
-const MARK_WIDTH: f32 = 44.0;
-const WARNING: Color32 = Color32::from_rgb(232, 184, 74);
+pub const WARNING: Color32 = Color32::from_rgb(232, 184, 74);
 
 pub struct Overlay {
     view: Shared,
@@ -468,15 +467,15 @@ fn chips(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
 }
 
 /// A checkbox whose whole label can be clicked. Ticked rows stand out.
-fn check(ui: &mut Ui, enabled: &mut bool, usable: bool, text: String, tint: Option<Color32>) {
+fn check(ui: &mut Ui, enabled: &mut bool, usable: bool, text: String) {
     const BOX: f32 = 15.0;
     const GAP: f32 = 8.0;
     let width = ui.available_width();
-    let color = tint.unwrap_or(match (*enabled, usable) {
+    let color = match (*enabled, usable) {
         (true, _) => TEXT,
         (false, true) => MUTED,
         (false, false) => FAINT,
-    });
+    };
     let galley = ui.painter().layout(text, FontId::proportional(14.0), color, width - BOX - GAP);
     let size = vec2(width, galley.size().y.max(24.0));
     let sense = if usable { Sense::click() } else { Sense::hover() };
@@ -503,47 +502,7 @@ fn check(ui: &mut Ui, enabled: &mut bool, usable: bool, text: String, tint: Opti
 fn property_row(ui: &mut Ui, fields: &mut Fields, index: usize, row: &mut PropertyRow) {
     let numbers = Some((&mut row.min, &mut row.max, row.value));
     let id = Id::unique(("property", index));
-    filter_row(ui, fields, id, row.property.text(row.value), None, &mut row.enabled, true, numbers, Labels::none());
-}
-
-fn mark_style(mark: Mark) -> (Color32, &'static str) {
-    match mark {
-        Mark::Danger => (ERROR, t("위험", "danger")),
-        Mark::Warning => (WARNING, t("주의", "caution")),
-        Mark::Good => (INSTANT, t("좋음", "good")),
-    }
-}
-
-/// Shows how the user rated a map modifier. Returns true when clicked.
-pub fn mark_button(ui: &mut Ui, mark: Option<Mark>) -> bool {
-    let (color, text) = mark.map_or((FAINT, t("표시", "mark")), mark_style);
-    let (rect, response) = ui.allocate_exact_size(vec2(MARK_WIDTH, 20.0), Sense::click());
-    let edge = if response.hovered() { GOLD } else { color };
-    ui.painter().rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(12.0), color);
-    response.clicked()
-}
-
-/// The verdict on a map, before any price: what the user marked before.
-fn map_summary(ui: &mut Ui, filters: &Filters) {
-    let marks: Vec<Mark> = settings::with(|settings| {
-        filters.stats.iter().filter_map(|row| settings.map_marks.get(&mark_key(&row.line.text)).copied()).collect()
-    });
-    if marks.is_empty() {
-        let hint = t("표시한 옵션 없음 · 옵션 옆 버튼이나 설정에서 위험을 표시하세요", "No marked modifiers · mark them with the buttons below");
-        ui.label(muted(hint).small());
-        return;
-    }
-    ui.horizontal(|ui| {
-        for mark in [Mark::Danger, Mark::Warning, Mark::Good] {
-            let count = marks.iter().filter(|other| **other == mark).count();
-            if count > 0 {
-                let (color, text) = mark_style(mark);
-                ui.label(RichText::new(format!("{text} {count}")).font(bold(16.0)).color(color));
-                ui.add_space(6.0);
-            }
-        }
-    });
+    filter_row(ui, fields, id, row.property.text(row.value), &mut row.enabled, true, numbers, Labels::none());
 }
 
 /// Returns the English name of the unique that was clicked.
@@ -634,9 +593,7 @@ impl Group {
     }
 }
 
-fn heading(ui: &mut Ui, group: Group, item: &ParsedItem) {
-    let (name, color) = group.style();
-    ui.add_space(7.0);
+pub fn heading(ui: &mut Ui, (name, color): (&str, Color32), count: Option<usize>) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 3.0), vec2(3.0, 14.0)), CornerRadius::same(1), color);
@@ -644,7 +601,7 @@ fn heading(ui: &mut Ui, group: Group, item: &ParsedItem) {
         painter.text(pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, text, FontId::proportional(size), color).right()
     };
     let mut end = write(rect.left() + 10.0, name, 13.0, color);
-    if let Some(count) = group.count(item) {
+    if let Some(count) = count {
         end = write(end + 6.0, &count.to_string(), 12.0, MUTED);
     }
     painter.hline(end + 8.0..=rect.right(), rect.center().y, Stroke::new(1.0, LINE));
@@ -701,12 +658,11 @@ impl Labels {
     }
 }
 
-fn stat_row(ui: &mut Ui, fields: &mut Fields, id: Id, row: &mut StatRow, map: bool) {
+fn stat_row(ui: &mut Ui, fields: &mut Fields, id: Id, row: &mut StatRow) {
     let searchable = row.searchable();
     let numbers = row.value().filter(|_| searchable).map(|value| (&mut row.min, &mut row.max, value));
     let labels = Labels::new(ui, &row.line);
-    let key = map.then(|| mark_key(&row.line.text));
-    filter_row(ui, fields, id, row.line.text.clone(), key, &mut row.enabled, searchable, numbers, labels);
+    filter_row(ui, fields, id, row.line.text.clone(), &mut row.enabled, searchable, numbers, labels);
 }
 
 fn filter_rows(ui: &mut Ui, item: &ParsedItem, filters: &mut Filters, fields: &mut Fields) {
@@ -723,20 +679,19 @@ fn filter_rows(ui: &mut Ui, item: &ParsedItem, filters: &mut Filters, fields: &m
     let mut last = None;
     for (group, id, row) in rows {
         if last.replace(group) != Some(group) {
-            heading(ui, group, item);
+            ui.add_space(7.0);
+            heading(ui, group.style(), group.count(item));
         }
-        stat_row(ui, fields, Id::unique(id), row, filters.map && group != Group::Total);
+        stat_row(ui, fields, Id::unique(id), row);
     }
 }
 
-/// `mark` is the key of a map modifier, which the user can rate.
 #[allow(clippy::too_many_arguments)]
 fn filter_row(
     ui: &mut Ui,
     fields: &mut Fields,
     id: Id,
     label: String,
-    mark: Option<String>,
     enabled: &mut bool,
     searchable: bool,
     numbers: Option<(&mut Option<f64>, &mut Option<f64>, f64)>,
@@ -746,24 +701,14 @@ fn filter_row(
     // The numbers stand beside the first line of the text.
     ui.horizontal_top(|ui| {
         let gap = ui.spacing().item_spacing.x;
-        let rating = mark.as_ref().and_then(|key| settings::with(|settings| settings.map_marks.get(key).copied()));
-        let mark_width = if mark.is_some() { MARK_WIDTH + gap } else { 0.0 };
         let labels_width = if labels.width() > 0.0 { labels.width() + gap } else { 0.0 };
-        let width = ui.available_width() - 2.0 * NUMBER_WIDTH - 1.0 - mark_width - labels_width - gap;
+        let width = ui.available_width() - 2.0 * NUMBER_WIDTH - 1.0 - labels_width - gap;
         ui.allocate_ui_with_layout(vec2(width, 24.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
-            check(ui, enabled, searchable, label, rating.map(|mark| mark_style(mark).0));
+            check(ui, enabled, searchable, label);
         });
         if labels_width > 0.0 {
             labels.show(ui);
-        }
-        if let Some(key) = mark
-            && mark_button(ui, rating)
-        {
-            settings::change(|settings| match Mark::next(rating) {
-                Some(mark) => _ = settings.map_marks.insert(key, mark),
-                None => _ = settings.map_marks.remove(&key),
-            });
         }
         if let Some((min, max, value)) = numbers {
             if !*enabled {
@@ -1344,9 +1289,6 @@ impl Overlay {
                 }
                 let Some(filters) = &mut view.filters else { return };
                 name_bar(ui, item, filters);
-                if filters.map {
-                    map_summary(ui, filters);
-                }
                 quote_row(ui, view, icons);
                 let Some(filters) = &mut view.filters else { return };
                 chips(ui, filters, fields);
@@ -1493,7 +1435,7 @@ mod tests {
                 modifiers: Default::default(),
             };
             for events in [vec![], vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
-                frame(&ctx, events, |ui| check(ui, &mut on, usable, "생명력".into(), None));
+                frame(&ctx, events, |ui| check(ui, &mut on, usable, "생명력".into()));
             }
             assert_eq!(on, usable);
         }
@@ -1720,13 +1662,6 @@ mod tests {
             let text = std::fs::read_to_string(root.join("samples/ko").join(file)).unwrap();
             let item = item::parse(&text, game, &names).unwrap();
             let filters = Filters::new(&item, item::match_stats(&item, &stats));
-            if filters.map {
-                settings::change(|settings| {
-                    let marks = [Mark::Danger, Mark::Warning, Mark::Good];
-                    let rows = filters.stats.iter().skip(1).zip(marks);
-                    settings.map_marks = rows.map(|(row, mark)| (mark_key(&row.line.text), mark)).collect();
-                });
-            }
             let candidates = match file.contains("unique-axe") {
                 true => names.uniques_of("Vaal Hatchet").iter().map(|r| (r.name.to_string(), r.ref_name.to_string())).collect(),
                 false => vec![],

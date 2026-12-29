@@ -262,8 +262,6 @@ pub struct Toggle {
 pub struct Filters {
     pub game: Game,
     pub market: Market,
-    /// Its modifiers can be marked as dangerous.
-    pub map: bool,
     name: Option<String>,
     /// The base as the trade site calls it.
     base_query: Option<String>,
@@ -736,7 +734,6 @@ impl Filters {
                 .then_some(Toggle { value: item.corrupted, enabled: !item.corrupted }),
             mirrored: (craftable && !unique && !item.corrupted && !item.mirrored).then_some(false),
             identified: (unique && item.unidentified).then_some(false),
-            map: kind == Kind::Map,
         }
     }
 

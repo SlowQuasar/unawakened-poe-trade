@@ -1,5 +1,7 @@
 //! The settings window. Laid out like the one of the Electron version: a menu, a page, save and cancel.
 
+mod regex;
+
 use egui::{Align, Button, Color32, Event, Frame, Id, Key, Layout, Margin, Rect, RichText, Stroke, Ui, UiBuilder, pos2, vec2};
 
 use core_types::Game;
@@ -7,9 +9,9 @@ use core_types::Game;
 use crate::login;
 use crate::platform;
 use crate::settings::{
-    self, COMMANDS, Command, Hotkey, LONGEST_SEARCH, Mark, RANGES, SEARCHES, Search, SearchList, Settings, TOOLS, Tool, ZOOMS, t,
+    self, COMMANDS, Command, Hotkey, LONGEST_SEARCH, RANGES, SEARCHES, Search, SearchList, Settings, TOOLS, Tool, ZOOMS, t,
 };
-use crate::ui::{BAR, BUTTON, ERROR, GOLD, MUTED, PANEL, TEXT, close_button, mark_button, muted};
+use crate::ui::{BAR, BUTTON, ERROR, GOLD, MUTED, PANEL, TEXT, close_button, muted};
 use crate::update::{self, LEAGUES, REPOSITORY, State, VERSION};
 
 /// Logical pixels before the window size setting.
@@ -24,12 +26,12 @@ enum Page {
     Searches,
     General,
     Prices,
-    Maps,
+    Regex,
     About,
 }
 
 /// Groups are separated by a line.
-const MENU_GROUPS: [&[Page]; 4] = [&[Page::Hotkeys, Page::Chat, Page::Searches], &[Page::General], &[Page::Prices, Page::Maps], &[Page::About]];
+const MENU_GROUPS: [&[Page]; 4] = [&[Page::Hotkeys, Page::Chat, Page::Searches], &[Page::General], &[Page::Prices, Page::Regex], &[Page::About]];
 
 impl Page {
     fn name(self) -> &'static str {
@@ -39,7 +41,7 @@ impl Page {
             Self::Searches => t("보관함 검색", "Stash searches"),
             Self::General => t("일반", "General"),
             Self::Prices => t("가격 확인", "Price check"),
-            Self::Maps => t("지도", "Maps"),
+            Self::Regex => t("정규식 만들기", "Regex maker"),
             Self::About => t("정보", "About"),
         }
     }
@@ -60,12 +62,14 @@ enum Slot {
     Command(usize),
     /// By list and position in it.
     Search(usize, usize),
+    /// The one that is being made, which is not in the settings yet.
+    Made,
 }
 
 impl Slot {
     /// Where `Settings::hotkeys` has it.
-    fn position(self, settings: &Settings) -> usize {
-        match self {
+    fn position(self, settings: &Settings) -> Option<usize> {
+        Some(match self {
             Self::Price => 0,
             Self::Toggle => 1,
             Self::Tool(index) => index + 2,
@@ -75,7 +79,8 @@ impl Slot {
                 let before: usize = settings.searches[..list].iter().map(|list| list.entries.len()).sum();
                 FIRST_COMMAND + settings.commands.len() + before + index
             }
-        }
+            Self::Made => return None,
+        })
     }
 }
 
@@ -118,18 +123,7 @@ pub struct Screen {
     capturing: Option<Slot>,
     /// Why the last combination was refused.
     refused: Option<&'static str>,
-    maps: MapList,
-}
-
-/// Every modifier a map can have, to mark them before they drop.
-#[derive(Default)]
-struct MapList {
-    poe2: bool,
-    /// Which game `entries` belongs to.
-    loaded: Option<bool>,
-    entries: Vec<String>,
-    search: String,
-    only_marked: bool,
+    maker: regex::Maker,
 }
 
 /// egui reports these like any other key, before the key they belong to.
@@ -223,7 +217,7 @@ impl Screen {
     pub fn new(searches: bool) -> Self {
         let now = settings::current();
         let page = if searches { Page::Searches } else { Page::Hotkeys };
-        Self { toggle: ToggleKey::default(), page, before: now.clone(), draft: now, capturing: None, refused: None, maps: MapList::default() }
+        Self { toggle: ToggleKey::default(), page, before: now.clone(), draft: now, capturing: None, refused: None, maker: regex::Maker::kept() }
     }
 
     /// Returns what to do when the window should close.
@@ -251,8 +245,8 @@ impl Screen {
             ui.scope_builder(UiBuilder::new().max_rect(menu.shrink(10.0)), |ui| self.menu(ui));
             ui.scope_builder(UiBuilder::new().max_rect(page), |ui| {
                 // Has a long list that scrolls by itself.
-                if self.page == Page::Maps {
-                    Frame::new().inner_margin(Margin::same(18)).show(ui, |ui| self.maps(ui));
+                if self.page == Page::Regex {
+                    Frame::new().inner_margin(Margin::same(18)).show(ui, |ui| self.regex(ui));
                     return;
                 }
                 egui::ScrollArea::vertical().id_salt(self.page.name()).auto_shrink([false, false]).show(ui, |ui| {
@@ -268,11 +262,14 @@ impl Screen {
                 if ui.add_sized([90.0, 30.0], Button::new(t("취소", "Cancel"))).clicked() {
                     outcome = Some(Outcome::Cancel);
                 }
-                if ui.add_sized([90.0, 30.0], gold(t("저장", "Save"))).clicked() {
+                if ui.add_sized([90.0, 30.0], gold(t("저장", "Save"))).clicked() && self.finish_regex() {
                     outcome = Some(Outcome::Save);
                 }
             });
         });
+        if outcome.is_some() {
+            self.maker.keep();
+        }
         outcome
     }
 
@@ -308,25 +305,13 @@ impl Screen {
         });
     }
 
-    /// The price window can change the league and the marks while this window is open, so those stay.
+    /// The price window can change the league while this window is open, so that stays.
     fn apply(mut self, settings: &mut Settings) {
         let mut leagues = std::mem::take(&mut settings.leagues);
         self.draft.leagues.retain(|key, league| self.before.leagues.get(key) != Some(league));
         leagues.append(&mut self.draft.leagues);
         self.draft.leagues = leagues;
         self.draft.currencies = std::mem::take(&mut settings.currencies);
-        let mut marks = std::mem::take(&mut settings.map_marks);
-        // Only what was changed here; the price window may have added others meanwhile.
-        for key in self.before.map_marks.keys().chain(self.draft.map_marks.keys()) {
-            let new = self.draft.map_marks.get(key);
-            if new != self.before.map_marks.get(key) {
-                match new {
-                    Some(mark) => _ = marks.insert(key.clone(), *mark),
-                    None => _ = marks.remove(key),
-                }
-            }
-        }
-        self.draft.map_marks = marks;
         self.draft.commands.retain(|command| !command.text.trim().is_empty());
         for list in &mut self.draft.searches {
             list.entries.retain(|search| !search.text.trim().is_empty());
@@ -438,7 +423,7 @@ impl Screen {
                     hint(ui, "Sends the text of the item to that site.");
                 }
             }
-            Page::Maps => {}
+            Page::Regex => {}
             Page::About => self.about(ui),
         }
     }
@@ -466,66 +451,6 @@ impl Screen {
         ui.checkbox(&mut draft.restore_clipboard, t("클립보드 복원", "Restore the clipboard"));
         hint(ui, t("가격 확인이나 채팅 명령을 쓴 뒤 원래 복사해 둔 글을 되돌립니다.", "Puts back the text you had copied before a price check or a chat command."));
         ui.checkbox(&mut draft.ready_notice, t("게임 창을 찾으면 화면에 잠깐 알림 표시", "Show a short notice when the game window is found"));
-    }
-
-    fn maps(&mut self, ui: &mut Ui) {
-        let list = &mut self.maps;
-        ui.horizontal(|ui| {
-            for (poe2, name) in [(false, "PoE1"), (true, "PoE2")] {
-                if choice(ui, list.poe2 == poe2, name) {
-                    list.poe2 = poe2;
-                }
-            }
-            let field = egui::TextEdit::singleline(&mut list.search).hint_text(t("검색…", "Search…")).align(egui::Align2::LEFT_CENTER);
-            ui.add_sized([210.0, 28.0], field);
-            if choice(ui, list.only_marked, t("표시한 것만", "Only marked")) {
-                list.only_marked = true;
-            } else if list.only_marked && choice(ui, false, t("전체 보기", "Show all")) {
-                list.only_marked = false;
-            }
-        });
-        if list.loaded != Some(list.poe2) {
-            list.loaded = Some(list.poe2);
-            let game = if list.poe2 { Game::Poe2 } else { Game::Poe1 };
-            list.entries = crate::data::set(game, self.before.english).map_modifiers().unwrap_or_else(|error| {
-                eprintln!("no map modifiers: {error}");
-                Vec::new()
-            });
-        }
-        let query = list.search.to_lowercase();
-        let words: Vec<&str> = query.split_whitespace().collect();
-        let marks = &self.draft.map_marks;
-        // Marks from older data or the other game would be impossible to remove otherwise.
-        let mut shown: Vec<(&str, String)> = if list.only_marked {
-            marks.keys().map(|key| (key.as_str(), key.clone())).collect()
-        } else {
-            list.entries.iter().map(|text| (text.as_str(), settings::mark_key(text))).collect()
-        };
-        shown.retain(|(text, _)| {
-            let text = text.to_lowercase();
-            words.iter().all(|word| text.contains(word))
-        });
-        ui.add_space(4.0);
-        hint(ui, &format!("{}: {}", t("검색된 옵션", "Modifiers found"), shown.len()));
-        let mut changed = None;
-        egui::ScrollArea::vertical().id_salt("modifiers").auto_shrink([false, false]).show_rows(ui, 24.0, shown.len(), |ui, rows| {
-            for (text, key) in &shown[rows] {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(24.0);
-                    let mark = marks.get(key).copied();
-                    if mark_button(ui, mark) {
-                        changed = Some((key.clone(), Mark::next(mark)));
-                    }
-                    // One line each, so that long lists stay fast; the rest is shown on hover.
-                    ui.add(egui::Label::new(text.replace('\n', " ")).truncate());
-                });
-            }
-        });
-        match changed {
-            Some((key, Some(mark))) => _ = self.draft.map_marks.insert(key, mark),
-            Some((key, None)) => _ = self.draft.map_marks.remove(&key),
-            None => {}
-        }
     }
 
     fn about(&mut self, ui: &mut Ui) {
@@ -673,7 +598,10 @@ impl Screen {
                     if long {
                         field = field.text_color(ERROR);
                     }
-                    ui.add_sized([410.0, 28.0], field);
+                    if ui.add_sized([410.0, 28.0], field).changed() {
+                        self.draft.searches[list].entries[index].made = None;
+                        self.maker.moved();
+                    }
                     if close_button(ui) {
                         remove = Some((list, Some(index)));
                     }
@@ -715,6 +643,7 @@ impl Screen {
             None => {}
         }
         if remove.is_some() || raise.is_some() {
+            self.maker.moved();
             (self.capturing, self.refused) = (None, None);
         }
     }
@@ -747,7 +676,11 @@ impl Screen {
 
     fn hotkey(&mut self, ui: &mut Ui, slot: Slot, width: f32) {
         let waiting = self.capturing == Some(slot);
-        let text = match self.draft.hotkeys()[slot.position(&self.draft)] {
+        let now = match slot.position(&self.draft) {
+            Some(position) => self.draft.hotkeys()[position],
+            None => self.maker.key(),
+        };
+        let text = match now {
             _ if waiting => RichText::new(t("키를 누르세요…", "Press the keys…")).color(GOLD),
             Some(key) => RichText::new(key.to_string()),
             None => muted(t("키 없음", "no key")),
@@ -781,9 +714,7 @@ impl Screen {
             ));
             return;
         }
-        let mut others = self.draft.hotkeys();
-        others.remove(slot.position(&self.draft));
-        if key.is_some() && others.contains(&key) {
+        if key.is_some() && self.used(key, slot) {
             self.refused = Some(t("다른 기능에서 이미 쓰는 키입니다.", "Another function already uses this."));
             return;
         }
@@ -794,8 +725,19 @@ impl Screen {
             (Slot::Pinned, key) => self.draft.pinned_key = key,
             (Slot::Command(index), key) => self.draft.commands[index].key = key,
             (Slot::Search(list, index), key) => self.draft.searches[list].entries[index].key = key,
+            (Slot::Made, key) => self.maker.set_key(key),
             (_, None) => {}
         }
+    }
+
+    /// Whether another function than `own` has this key.
+    fn used(&self, key: Option<Hotkey>, own: Slot) -> bool {
+        let mut others = self.draft.hotkeys();
+        let own = if own == Slot::Made { self.maker.saved_as() } else { Some(own) };
+        if let Some(position) = own.and_then(|own| own.position(&self.draft)) {
+            others.remove(position);
+        }
+        others.contains(&key)
     }
 }
 
@@ -843,7 +785,7 @@ mod tests {
         screen.draft.searches = vec![list(2), list(0), list(2)];
         screen.assign(Slot::Search(2, 1), "F3".parse().ok(), false);
         assert!(screen.refused.is_none());
-        assert_eq!(screen.draft.hotkeys()[Slot::Search(2, 1).position(&screen.draft)], "F3".parse().ok());
+        assert_eq!(screen.draft.hotkeys()[Slot::Search(2, 1).position(&screen.draft).unwrap()], "F3".parse().ok());
         screen.assign(Slot::Search(0, 0), "F3".parse().ok(), false);
         assert!(screen.refused.take().is_some());
         screen.draft.searches[0].entries[0].text = " ".into();
@@ -874,22 +816,13 @@ mod tests {
     #[test]
     fn saving_keeps_what_the_price_window_changed() {
         let mut screen = Screen::new(false);
-        let marks = [("a", Mark::Danger), ("b", Mark::Danger), ("c", Mark::Good)];
-        screen.before.map_marks = marks.map(|(key, mark)| (key.to_string(), mark)).into();
-        screen.draft.map_marks = screen.before.map_marks.clone();
-        screen.draft.map_marks.remove("a");
-        screen.draft.map_marks.insert("b".into(), Mark::Warning);
-        screen.draft.map_marks.insert("listed".into(), Mark::Danger);
         screen.draft.range = 25;
         screen.draft.commands.push(Command::default());
 
         let mut settings = screen.before.clone();
-        settings.map_marks.insert("new".into(), Mark::Good);
         settings.leagues.insert("kakao PoE1".into(), "Covens".into());
         screen.draft.leagues.insert("kakao PoE2".into(), "Standard".into());
         screen.apply(&mut settings);
-        let kept: Vec<_> = settings.map_marks.iter().map(|(key, mark)| (key.as_str(), *mark)).collect();
-        assert_eq!(kept, [("b", Mark::Warning), ("c", Mark::Good), ("listed", Mark::Danger), ("new", Mark::Good)]);
         assert_eq!((settings.range, settings.commands.len(), settings.leagues.len()), (25, 2, 2));
     }
 
@@ -934,7 +867,6 @@ mod tests {
                 output.textures_delta.clear();
             }
             assert!(!ctx.has_requested_repaint(), "{page:?}");
-            assert!(page != Page::Maps || screen.maps.entries.len() > 50);
         }
     }
 
@@ -943,10 +875,7 @@ mod tests {
     fn snapshot() {
         for page in MENU_GROUPS.concat() {
             let mut screen = Screen { page, ..Screen::new(false) };
-            screen.maps.poe2 = true;
-            let marks = [("몬스터의 원소 저항 #%", Mark::Danger), ("고유 보스가 주는 피해 #% 증가", Mark::Warning)];
-            screen.draft.map_marks = marks.map(|(key, mark)| (key.to_string(), mark)).into();
-            let search = |name: &str, text: &str, key: &str| Search { name: name.into(), text: text.into(), key: key.parse().ok() };
+            let search = |name: &str, text: &str, key: &str| Search { name: name.into(), text: text.into(), key: key.parse().ok(), made: None };
             let entries = vec![search("RF는 못 도는 옵션", "\"!및.*감|재생|급회\"", "F3"), search("", &"가나다라|".repeat(60), "")];
             screen.draft.searches = vec![SearchList { title: "지도 굴리기".into(), entries, ..Default::default() }];
             let mut styled = false;
