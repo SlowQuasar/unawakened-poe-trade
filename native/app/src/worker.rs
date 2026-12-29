@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use core_types::Game;
 use egui::Context;
 use item::{GameData, ParsedItem, Rarity, StatData};
-use trade::{Client, Economy, Listing, Offer};
+use trade::{Client, CoinList, CoinPrice, Coins, Economy, Listing, Offer};
 
 use crate::filters::Filters;
 use crate::login;
@@ -30,7 +30,11 @@ pub enum Search {
         listings: Vec<Listing>,
     },
     /// Currency exchange offers, grouped by currency, the best price first.
-    Offers(Vec<Offer>),
+    Offers {
+        offers: Vec<Offer>,
+        /// How many were left out because they are far below the price.
+        hidden: usize,
+    },
     /// The exchange only answers people who are logged in. `page` shows it in the browser.
     Login { page: String },
     Failed(String),
@@ -62,12 +66,14 @@ pub struct View {
     pub wanted: Wanted,
     pub prices: Prices,
     pub prediction: Option<Prediction>,
+    /// The currency that the user wants to see offers in. None: the one that fits the price.
+    pub pay: Option<&'static str>,
 }
 
 impl View {
     /// Shows the result, and learns from it how long a search takes.
     fn finish(&mut self, search: Search) {
-        if let (Search::Running(since), Search::Done { .. } | Search::Offers(_)) = (&self.search, &search) {
+        if let (Search::Running(since), Search::Done { .. } | Search::Offers { .. }) = (&self.search, &search) {
             let took = since.elapsed();
             // Anything faster is a repeated search, which asks nobody.
             if took >= Duration::from_millis(100) {
@@ -78,7 +84,7 @@ impl View {
     }
 
     fn forget_prices(&mut self) {
-        (self.wanted, self.prices, self.prediction) = Default::default();
+        (self.wanted, self.prices, self.prediction, self.pay) = Default::default();
     }
 }
 
@@ -102,6 +108,30 @@ type RateCache = Arc<Mutex<HashMap<(Game, String), (Instant, Option<Vec<(&'stati
 
 /// The price list of the league in use, when it was asked for, and what came back.
 type EconomyCache = Arc<Mutex<Option<(String, Instant, Option<Arc<Economy>>)>>>;
+
+/// The prices of PoE2 currency.
+#[derive(Default)]
+struct CoinCache {
+    /// None: not read from the disk yet.
+    coins: Option<Coins>,
+    /// When a request failed.
+    failed: Option<Instant>,
+    asking: bool,
+}
+
+/// Holds the last prices, so there is something to show at once and while the site is down.
+fn coin_file() -> Option<std::path::PathBuf> {
+    settings::folder().filter(|_| !cfg!(test)).map(|folder| folder.join("poe2-prices.json"))
+}
+
+fn unix_time() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_secs())
+}
+
+/// Currency, and everything else that is sold by the piece.
+fn is_coin(item: &ParsedItem) -> bool {
+    item.game == Game::Poe2 && (item.stack_size.is_some() || item.rarity == Some(Rarity::Currency))
+}
 
 pub type Shared = Arc<Mutex<View>>;
 
@@ -136,6 +166,7 @@ struct Worker {
     source: (bool, bool, String),
     rates: RateCache,
     economy: EconomyCache,
+    coins: Arc<Mutex<CoinCache>>,
     data: Option<(Game, GameData, StatData)>,
     /// Exchange tags by item name, fetched when the first stackable item is checked.
     tags: Option<HashMap<Box<str>, Box<str>>>,
@@ -161,6 +192,7 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
                 source: source(),
                 rates: RateCache::default(),
                 economy: EconomyCache::default(),
+                coins: Default::default(),
                 data: None,
                 tags: None,
                 exchange_closed: false,
@@ -283,13 +315,16 @@ fn explain(error: &trade::Error) -> String {
     }
 }
 
-/// What the exchange is asked to be paid in, in the order shown.
-fn payments(game: Game, tag: &str) -> Vec<&'static str> {
-    let all: &[&str] = match game {
-        Game::Poe1 => &["divine", "chaos"],
-        Game::Poe2 => &["divine", "exalted", "chaos"],
+/// What the exchange is asked to be paid in. The next one is asked only when the last had no offers.
+/// It answers with at most 100 offers and puts one divine orb before two exalted orbs. So with several
+/// currencies at once, bait at one divine orb leaves no room for the real offers.
+fn payments(game: Game, tag: &str, coin: Option<&CoinPrice>) -> Vec<Vec<&'static str>> {
+    let all: &[&str] = match (game, coin) {
+        (Game::Poe1, _) => return vec![["divine", "chaos"].into_iter().filter(|have| *have != tag).collect()],
+        (Game::Poe2, Some(coin)) => &quotes::likely_paid_in(coin),
+        (Game::Poe2, None) => &["exalted", "divine", "chaos"],
     };
-    all.iter().copied().filter(|have| *have != tag).collect()
+    all.iter().filter(|have| **have != tag).take(2).map(|have| vec![*have]).collect()
 }
 
 /// The page a lookup opens.
@@ -613,8 +648,11 @@ impl Worker {
         (!private).then_some((game, league))
     }
 
-    /// Shows what poe.ninja knows about the item. Works like `refresh_rates`; there is no such list for PoE2.
+    /// Shows what poe.ninja knows about the item. Works like `refresh_rates`. For PoE2 it knows currency only.
     fn refresh_prices(&self) {
+        if self.view.lock().unwrap().item.as_ref().is_some_and(is_coin) {
+            return self.refresh_coin();
+        }
         let league = match self.public_league() {
             Some((Game::Poe1, league)) if !self.view.lock().unwrap().wanted.is_empty() => league,
             _ => return self.update(|view| view.prices = Prices::default()),
@@ -660,6 +698,95 @@ impl Worker {
                 }
                 Err(error) => eprintln!("no price list: {error:?}"),
             });
+        }
+    }
+
+    /// Shows the last known price of PoE2 currency, and asks poe.ninja when that is old.
+    fn refresh_coin(&self) {
+        let league = self.public_league().map(|(_, league)| league);
+        let name = self.view.lock().unwrap().item.as_ref().map(|item| item.ref_name.clone());
+        let (Some(league), Some(name)) = (league, name) else {
+            return self.update(|view| view.prices = Prices::default());
+        };
+        let mut cache = self.coins.lock().unwrap();
+        if cache.coins.is_none() {
+            let read = |file| serde_json::from_slice(&std::fs::read(file).ok()?).ok();
+            cache.coins = coin_file().and_then(read);
+        }
+        if cache.coins.as_ref().is_none_or(|coins| coins.league() != league) {
+            (cache.coins, cache.failed) = (Some(Coins::new(&league)), None);
+        }
+        let known = cache.coins.as_ref().unwrap();
+        let price = known.price(&name);
+        let mut kinds = known.outdated(&name, unix_time(), RATES_AGE.as_secs());
+        if cache.asking || cache.failed.is_some_and(|failed| failed.elapsed() < RATES_RETRY) {
+            kinds.clear();
+        }
+        cache.asking |= !kinds.is_empty();
+        drop(cache);
+        self.update(|view| view.prices = Prices { coin: price, ..Default::default() });
+        if kinds.is_empty() {
+            return;
+        }
+        let (view, ctx, cache) = (self.view.clone(), self.ctx.clone(), self.coins.clone());
+        std::thread::spawn(move || {
+            for kind in kinds {
+                let list = CoinList::fetch(&league, kind, unix_time());
+                let mut cache = cache.lock().unwrap();
+                // The user may have changed the league meanwhile.
+                let Some(coins) = cache.coins.as_mut().filter(|coins| coins.league() == league) else { break };
+                match list {
+                    Ok(list) => coins.put(kind, list),
+                    Err(error) => {
+                        eprintln!("no currency prices for {kind}: {error:?}");
+                        cache.failed = Some(Instant::now());
+                        // One list that is gone must not hide the others.
+                        if matches!(error, trade::Error::Network(_)) {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                let mut view = view.lock().unwrap();
+                // Whatever is on the screen by now, which may be another item.
+                let shown = view.item.as_ref().filter(|item| is_coin(item)).and_then(|item| coins.price(&item.ref_name));
+                if shown.is_some() && view.league.as_deref() == Some(&league) {
+                    view.prices.coin = shown;
+                    ctx.request_repaint();
+                }
+                drop(view);
+                if coins.price(&name).is_some() {
+                    break;
+                }
+            }
+            let mut cache = cache.lock().unwrap();
+            cache.asking = false;
+            if let (Some(file), Some(coins)) = (coin_file(), &cache.coins)
+                && let Ok(text) = serde_json::to_string(coins)
+                && let Err(error) = std::fs::write(file, text)
+            {
+                eprintln!("cannot keep the currency prices: {error}");
+            }
+        });
+    }
+
+    /// The price of the currency on the screen. Waits a moment for one that is being fetched.
+    fn coin_price(&mut self) -> Option<CoinPrice> {
+        let start = Instant::now();
+        loop {
+            let known = || self.view.lock().unwrap().prices.coin.clone();
+            let asking = || self.coins.lock().unwrap().asking;
+            if known().is_none() && !asking() {
+                // Another item may have been asked for until now.
+                self.refresh_coin();
+            }
+            // In this order, because the price is there before the asking ends.
+            let waiting = asking();
+            let coin = known();
+            if coin.is_some() || !waiting || start.elapsed() > Duration::from_secs(4) || self.superseded() {
+                return coin;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -756,6 +883,42 @@ impl Worker {
         }
     }
 
+    /// What players offer for a currency. None: given up.
+    #[allow(clippy::too_many_arguments)]
+    fn exchange(&mut self, game: Game, league: String, tag: &str, coin: Option<CoinPrice>, host: &str, known: bool, again: bool) -> Option<Search> {
+        let picked = self.view.lock().unwrap().pay.filter(|_| game == Game::Poe2);
+        let ways = picked.map_or_else(|| payments(game, tag, coin.as_ref()), |pay| vec![vec![pay]]);
+        let page = self.client.exchange_page(game, &league, tag, &ways[0]);
+        if self.exchange_closed && !known {
+            return Some(Search::Login { page });
+        }
+        // An old price is no reason to leave something out.
+        let fair = coin.filter(|coin| unix_time().saturating_sub(coin.time) < 24 * 60 * 60);
+        let mut left_out = 0;
+        for have in ways {
+            let (league, tag) = (league.clone(), tag.to_owned());
+            match self.ask(move |client| client.exchange(game, &league, &tag, &have))? {
+                Ok(offers) => {
+                    let (offers, hidden) = quotes::honest(offers, fair.as_ref());
+                    left_out += hidden;
+                    if !offers.is_empty() {
+                        return Some(Search::Offers { offers: best_offers(offers), hidden: left_out });
+                    }
+                }
+                Err(trade::Error::Http { status: 401, .. }) => {
+                    self.exchange_closed = true;
+                    if known {
+                        // The trade site has ended this session.
+                        login::forget(host);
+                    }
+                    return Some(Search::Login { page });
+                }
+                Err(error) => return Some(failed(&error, (!again).then_some(true))),
+            }
+        }
+        Some(Search::Offers { offers: vec![], hidden: left_out })
+    }
+
     /// None: given up, or there is nothing to search.
     fn try_search(&mut self, exchange: bool, again: bool) -> Option<()> {
         let (game, league, query, stackable) = {
@@ -786,26 +949,11 @@ impl Worker {
             return None;
         }
 
-        let tag = query.base_type.as_ref().filter(|_| exchange && stackable).and_then(|name| self.tag(game, name));
+        let name = query.base_type.as_ref().filter(|_| exchange && stackable);
+        let coin = if name.is_some() && game == Game::Poe2 { self.coin_price() } else { None };
+        let tag = name.and_then(|name| coin.as_ref().map(|coin| coin.tag.as_str().into()).or_else(|| self.tag(game, name)));
         if let Some(tag) = tag {
-            let have = payments(game, &tag);
-            let login_first = Search::Login { page: self.client.exchange_page(game, &league, &tag, &have) };
-            let search = if self.exchange_closed && !known {
-                login_first
-            } else {
-                match self.ask(move |client| client.exchange(game, &league, &tag, &have))? {
-                    Ok(offers) => Search::Offers(best_offers(offers)),
-                    Err(trade::Error::Http { status: 401, .. }) => {
-                        self.exchange_closed = true;
-                        if known {
-                            // The trade site has ended this session.
-                            login::forget(host);
-                        }
-                        login_first
-                    }
-                    Err(error) => failed(&error, (!again).then_some(exchange)),
-                }
-            };
+            let search = self.exchange(game, league, &tag, coin, host, known, again)?;
             self.update(|view| view.finish(search));
             return Some(());
         }
@@ -848,14 +996,14 @@ mod tests {
     fn learns_how_long_a_search_takes() {
         let ago = |ms| Search::Running(Instant::now() - Duration::from_millis(ms));
         let mut view = View { search: ago(1000), ..Default::default() };
-        view.finish(Search::Offers(vec![]));
+        view.finish(Search::Offers { offers: vec![], hidden: 0 });
         let near = |view: &View, ms: f32| (view.usual.unwrap().as_secs_f32() * 1000.0 - ms).abs() < 50.0;
         assert!(near(&view, 1000.0));
         view.search = ago(2000);
-        view.finish(Search::Offers(vec![]));
+        view.finish(Search::Offers { offers: vec![], hidden: 0 });
         assert!(near(&view, 1300.0));
         // Neither a repeated search nor a failed one says anything about the next one.
-        for (ms, end) in [(5, Search::Offers(vec![])), (9000, Search::Failed(String::new())), (9000, Search::Limited { until: Instant::now(), again: None })] {
+        for (ms, end) in [(5, Search::Offers { offers: vec![], hidden: 0 }), (9000, Search::Failed(String::new())), (9000, Search::Limited { until: Instant::now(), again: None })] {
             view.search = ago(ms);
             view.finish(end);
             assert!(near(&view, 1300.0));
@@ -907,6 +1055,7 @@ mod tests {
             source: source(),
             rates: RateCache::default(),
             economy: EconomyCache::default(),
+            coins: Default::default(),
             data: None,
             tags: None,
             exchange_closed: false,
@@ -967,6 +1116,7 @@ mod tests {
             source: source(),
             rates: RateCache::default(),
             economy: EconomyCache::default(),
+            coins: Default::default(),
             data: None,
             tags: None,
             exchange_closed: false,
@@ -997,8 +1147,10 @@ mod tests {
 
     #[test]
     fn exchange_offers() {
-        assert_eq!(payments(Game::Poe1, "divine"), ["chaos"]);
-        assert_eq!(payments(Game::Poe2, "regal"), ["divine", "exalted", "chaos"]);
+        assert_eq!(payments(Game::Poe1, "divine", None), [["chaos"]]);
+        assert_eq!(payments(Game::Poe1, "regal", None), [["divine", "chaos"]]);
+        assert_eq!(payments(Game::Poe2, "regal", None), [["exalted"], ["divine"]]);
+        assert_eq!(payments(Game::Poe2, "exalted", None), [["divine"], ["chaos"]]);
         let offer = |have: &str, amount| Offer {
             have_currency: have.into(),
             have_amount: amount,
@@ -1027,6 +1179,7 @@ mod tests {
             source: source(),
             rates: RateCache::default(),
             economy: EconomyCache::default(),
+            coins: Default::default(),
             data: None,
             tags: None,
             exchange_closed: false,
@@ -1041,12 +1194,16 @@ mod tests {
             (view.item, view.filters) = (Some(item), Some(filters));
         });
         worker.search(true, false);
+        println!("price: {:?}", worker.view.lock().unwrap().prices.coin);
+        assert!(worker.view.lock().unwrap().prices.coin.as_ref().is_some_and(|coin| coin.exalted > 1.0));
         let answer = match &worker.view.lock().unwrap().search {
             Search::Login { page } => page.clone(),
-            Search::Offers(offers) => format!("open, {} offers", offers.len()),
+            Search::Offers { offers, .. } => format!("open, {} offers", offers.len()),
             _ => panic!("no answer"),
         };
         println!("exchange: {answer}");
+        // Hardly anybody sells it like that.
+        worker.update(|view| view.filters.as_mut().unwrap().market.widen());
         worker.search(false, false);
         let view = worker.view.lock().unwrap();
         match &view.search {

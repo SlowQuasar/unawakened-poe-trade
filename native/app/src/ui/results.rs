@@ -2,13 +2,13 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, pos2, vec2};
-use trade::{Listing, Offer, Status};
+use trade::{CoinPrice, Listing, Offer, Status};
 use crate::filters::{Filters, Market, Property, PropertyRow, currencies, times};
 use crate::font::bold;
 use crate::{login, platform, quotes};
 use crate::settings::{self, t};
 use crate::worker::{Search, View};
-use super::style::{BAR, CHOSEN, CORRUPTED, ERROR, INSTANT, Icons, MUTED, STRIPE, TEXT, WARNING, cell, muted, price, short, title};
+use super::style::{BAR, CHOSEN, CORRUPTED, ERROR, INSTANT, Icons, MUTED, STRIPE, TEXT, WARNING, cell, coin as coin_icon, muted, price, short, title};
 use super::conditions::Fields;
 
 /// Listings of one seller at one price count once, so nobody can fill the list.
@@ -107,9 +107,100 @@ fn sparkline(ui: &mut Ui, graph: &[f64]) {
     ui.painter().add(egui::Shape::line(points.collect(), Stroke::new(1.5, MUTED)));
 }
 
+fn last_week(ui: &mut Ui, graph: &[f64]) {
+    let Some((direction, percent)) = quotes::trend(graph) else { return };
+    ui.add_space(6.0);
+    sparkline(ui, graph);
+    let (sign, color) = match direction {
+        1 => ("▲", INSTANT),
+        -1 => ("▼", ERROR),
+        _ => ("±", MUTED),
+    };
+    let label = format!("{sign} {percent}% · {}", t("7일", "7 days"));
+    ui.label(RichText::new(label).small().color(color));
+}
+
+/// What currency costs on the exchange inside the game, and how old that price is.
+fn coin_row(ui: &mut Ui, coin: &CoinPrice, icons: &Icons) {
+    let ways = quotes::paid_in(coin);
+    let worth = |currency| coin.within(currency).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.set_min_height(26.0);
+        ui.label(muted(t("시세", "worth")).small());
+        price(ui, 18.0, worth(ways[0]), ways[0], icons);
+        for currency in &ways[1..] {
+            ui.label(muted("=").small());
+            ui.label(RichText::new(short(worth(currency))).font(bold(14.0)));
+            coin_icon(ui, currency, 17.0, icons);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button(muted("poe.ninja").small()).clicked() {
+                platform::open_page(&coin.page);
+            }
+        });
+    });
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.horizontal(|ui| {
+            // Many cheap ones for one expensive one is easier to read than a small fraction.
+            if coin.divine < 0.94 {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(muted("1").small());
+                coin_icon(ui, "divine", 15.0, icons);
+                let count = short(1.0 / coin.divine);
+                ui.label(muted(if t("ko", "en") == "en" { format!("= {count}") } else { format!("= {count}개") }).small());
+            }
+            last_week(ui, &coin.graph);
+        });
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+        let minutes = now.saturating_sub(coin.time) / 60;
+        // poe.ninja has a new one about every half hour.
+        let color = if minutes > 90 { WARNING } else { MUTED };
+        let text = format!("{} · {}", t("게임 내 화폐 거래소의 마지막 시세", "last price on the currency exchange in the game"), since(minutes as i64));
+        ui.label(RichText::new(text).small().color(color));
+    });
+}
+
+/// Which currency the offers are in. Each is a search of its own, so only the first comes by itself.
+/// Returns true when another one was picked.
+fn ways_row(ui: &mut Ui, view: &mut View, icons: &Icons) -> bool {
+    let Some(coin) = view.prices.coin.as_ref() else { return false };
+    let shown = match &view.search {
+        Search::Offers { offers, .. } => view.pay.or(offers.first().and_then(|offer| {
+            quotes::paid_in(coin).into_iter().find(|way| *way == offer.have_currency)
+        })),
+        Search::Running(_) if view.pay.is_some() => view.pay,
+        _ => return false,
+    };
+    let ways = quotes::paid_in(coin);
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        ui.label(muted(t("거래소 매물", "Offers for")).small());
+        for way in ways {
+            let name = match way {
+                "chaos" => t("카오스", "Chaos"),
+                "divine" => t("신성한", "Divine"),
+                _ => t("엑잘", "Exalted"),
+            };
+            coin_icon(ui, way, 17.0, icons);
+            if ui.selectable_label(shown == Some(way), name).clicked() && shown != Some(way) {
+                picked = Some(way);
+            }
+            ui.add_space(6.0);
+        }
+    });
+    if picked.is_some() {
+        view.pay = picked;
+    }
+    picked.is_some()
+}
+
 /// What other sites say about the price, before anything is searched.
 pub(super) fn quote_row(ui: &mut Ui, view: &View, icons: &Icons) {
     let prices = &view.prices;
+    if let Some(coin) = &prices.coin {
+        return coin_row(ui, coin, icons);
+    }
     if prices.quote.is_none() && prices.related.is_empty() && view.prediction.is_none() {
         return;
     }
@@ -122,17 +213,7 @@ pub(super) fn quote_row(ui: &mut Ui, view: &View, icons: &Icons) {
         if let Some(quote) = &prices.quote {
             ui.label(muted(t("시세", "worth")).small());
             worth(ui, 18.0, quote.chaos);
-            if let Some((direction, percent)) = quotes::trend(&quote.graph) {
-                ui.add_space(6.0);
-                sparkline(ui, &quote.graph);
-                let (sign, color) = match direction {
-                    1 => ("▲", INSTANT),
-                    -1 => ("▼", ERROR),
-                    _ => ("±", MUTED),
-                };
-                let label = format!("{sign} {percent}% · {}", t("7일", "7 days"));
-                ui.label(RichText::new(label).small().color(color));
-            }
+            last_week(ui, &quote.graph);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(quote) = &prices.quote
@@ -263,8 +344,14 @@ fn countdown(left: Duration, again: bool) -> String {
     }
 }
 
-/// Returns true when the user asks for the item listings instead of the exchange.
-pub(super) fn results(ui: &mut Ui, view: &mut View, icons: &Icons) -> bool {
+/// Returns whether the user asks for a search on the exchange (true) or in the item listings (false).
+pub(super) fn results(ui: &mut Ui, view: &mut View, icons: &Icons) -> Option<bool> {
+    let exchange = ways_row(ui, view, icons);
+    if found_things(ui, view, icons) { Some(false) } else { exchange.then_some(true) }
+}
+
+/// Returns true when the user asks for the item listings instead.
+fn found_things(ui: &mut Ui, view: &mut View, icons: &Icons) -> bool {
     match &view.search {
         Search::Idle => {
             if view.filters.as_ref().is_some_and(|filters| !filters.auto_search()) {
@@ -289,7 +376,7 @@ pub(super) fn results(ui: &mut Ui, view: &mut View, icons: &Icons) -> bool {
             ui.colored_label(ERROR, error);
         }
         Search::Login { page } => {
-            ui.label(t("재화 교환 시세를 보려면 거래소 로그인이 필요합니다.", "The currency exchange needs a login on the trade site."));
+            ui.label(t("재화 교환 매물을 보려면 거래소 로그인이 필요합니다.", "The offers for currency need a login on the trade site."));
             ui.label(muted(t(
                 "로그인한 뒤 다시 가격을 확인하세요. 일반 검색은 로그인 없이 되지만 실제 시세와 많이 다를 수 있습니다.",
                 "Log in, then check the price again. The listings need no login, but their prices may be far off.",
@@ -310,19 +397,32 @@ pub(super) fn results(ui: &mut Ui, view: &mut View, icons: &Icons) -> bool {
                 })
                 .inner;
         }
-        Search::Offers(offers) if offers.is_empty() => {
-            ui.label(muted(t("교환소에 매물이 없습니다.", "The exchange has no offers.")));
+        Search::Offers { offers, hidden } if offers.is_empty() => {
+            ui.label(muted(match hidden {
+                0 => t("교환소에 매물이 없습니다.", "The exchange has no offers."),
+                _ => t("시세에 가까운 교환 매물이 없습니다.", "No offer on the exchange is near the price."),
+            }));
             return ui.button(t("일반 검색으로 찾기", "Search the listings instead")).clicked();
         }
-        Search::Offers(offers) => {
+        Search::Offers { offers, hidden } => {
             scroll(ui, |ui| {
                 let mut index = 0;
                 for group in offers.chunk_by(|a, b| a.have_currency == b.have_currency) {
-                    title(ui, &format!("{} {}", icons.name(&group[0].have_currency), t("교환", "offers")));
+                    // The row above says it already.
+                    if view.prices.coin.is_none() {
+                        title(ui, &format!("{} {}", icons.name(&group[0].have_currency), t("교환", "offers")));
+                    }
                     for offer in group {
                         offer_row(ui, index, offer, icons);
                         index += 1;
                     }
+                }
+                if *hidden > 0 {
+                    ui.add_space(6.0);
+                    ui.label(muted(match t("ko", "en") {
+                        "en" => format!("{hidden} offers below half the price are left out."),
+                        _ => format!("시세의 절반도 안 되는 매물 {hidden}개는 뺐습니다."),
+                    }).small());
                 }
             });
         }
@@ -448,13 +548,16 @@ fn ago(time: &str, now: i64) -> Option<String> {
     let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
     let days = year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5 + day - 719_469;
     let then = ((days * 24 + part(11..13)?) * 60 + part(14..16)?) * 60 + part(17..19)?;
-    let minutes = (now - then) / 60;
-    Some(match minutes {
+    Some(since((now - then) / 60))
+}
+
+fn since(minutes: i64) -> String {
+    match minutes {
         ..1 => t("방금 전", "now").into(),
         1..60 => format!("{minutes}{}", t("분 전", "m ago")),
         60..1440 => format!("{}{}", minutes / 60, t("시간 전", "h ago")),
         _ => format!("{}{}", minutes / 1440, t("일 전", "d ago")),
-    })
+    }
 }
 
 /// Search button, number of results and the link to the site. Returns true when a search was asked for.

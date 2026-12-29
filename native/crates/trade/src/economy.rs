@@ -80,7 +80,7 @@ struct Line {
     graph: Vec<Option<f64>>,
 }
 
-fn get(url: &str, timeout: u64) -> Result<Vec<u8>, Error> {
+pub(crate) fn get(url: &str, timeout: u64) -> Result<Vec<u8>, Error> {
     let agent = crate::client::agent(Duration::from_secs(timeout));
     let mut response = agent.get(url).call().map_err(|error| Error::Network(error.to_string()))?;
     if !response.status().is_success() {

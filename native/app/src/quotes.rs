@@ -2,7 +2,7 @@
 
 use core_types::StatLine;
 use item::{GameData, ParsedItem, Rarity};
-use trade::{Economy, Estimate, PriceKey, Quote};
+use trade::{CoinPrice, Economy, Estimate, Offer, PriceKey, Quote};
 
 use crate::poe1::has;
 
@@ -29,6 +29,8 @@ pub struct Prices {
     pub related: Vec<Related>,
     /// Chaos orbs for one divine orb.
     pub divine: Option<f64>,
+    /// What PoE2 currency costs.
+    pub coin: Option<CoinPrice>,
 }
 
 /// What poeprices.info said, or why it did not.
@@ -204,7 +206,7 @@ impl Wanted {
                 own: Some(key) == self.own.as_ref(),
             })
             .collect();
-        Prices { quote, related, divine: economy.divine() }
+        Prices { quote, related, divine: economy.divine(), coin: None }
     }
 }
 
@@ -229,6 +231,33 @@ pub fn in_best_currency(chaos: f64, divine: Option<f64>) -> (f64, &'static str) 
         Some(divine) if chaos > divine * 0.94 => (chaos / divine, "divine"),
         _ => (chaos, "chaos"),
     }
+}
+
+/// What this currency is paid with, in the order shown.
+pub fn paid_in(coin: &CoinPrice) -> Vec<&'static str> {
+    // It is not paid with itself.
+    ["divine", "exalted", "chaos"].into_iter().filter(|currency| *currency != coin.tag).collect()
+}
+
+/// The same, but the one that real offers are most likely in comes first.
+pub fn likely_paid_in(coin: &CoinPrice) -> Vec<&'static str> {
+    let mut all = paid_in(coin);
+    if coin.divine <= 0.94 {
+        all.sort_by_key(|currency| *currency != "exalted");
+    }
+    all
+}
+
+/// Offers below this part of the price are bait or a typing error.
+const HONEST: f64 = 0.5;
+
+/// Leaves out the offers that nobody will honour, and says how many those were.
+pub fn honest(offers: Vec<Offer>, coin: Option<&CoinPrice>) -> (Vec<Offer>, usize) {
+    let all = offers.len();
+    let fair = |offer: &Offer| coin.and_then(|coin| coin.within(&offer.have_currency)).unwrap_or(0.0);
+    let kept: Vec<_> = offers.into_iter().filter(|offer| offer.have_amount / offer.want_amount >= fair(offer) * HONEST).collect();
+    let hidden = all - kept.len();
+    (kept, hidden)
 }
 
 /// Rare gear is what poeprices.info can judge. It reads English only.
@@ -272,6 +301,37 @@ mod tests {
         let found = wanted(&fragment.unwrap());
         assert!(found.related.len() > 8 && found.related.iter().any(|(name, _)| name == "앗지리의 약속"), "{:?}", found.related);
         assert!(!found.is_empty());
+    }
+
+    #[test]
+    fn currency_has_a_fair_price() {
+        let coin = |tag: &str, divine: f64| CoinPrice {
+            tag: tag.into(),
+            divine,
+            exalted: divine * 368.0,
+            chaos: divine * 16.0,
+            graph: vec![],
+            time: 0,
+            page: String::new(),
+        };
+        let omen = coin("omen-of-bartering", 0.025);
+        assert_eq!(paid_in(&omen), ["divine", "exalted", "chaos"]);
+        assert_eq!(likely_paid_in(&omen), ["exalted", "divine", "chaos"]);
+        assert_eq!(likely_paid_in(&coin("mirror", 900.0)), ["divine", "exalted", "chaos"]);
+        assert_eq!(likely_paid_in(&coin("divine", 1.0)), ["exalted", "chaos"]);
+        assert_eq!(likely_paid_in(&coin("exalted", 1.0 / 368.0)), ["divine", "chaos"]);
+        assert_eq!(likely_paid_in(&coin("chaos", 1.0 / 16.0)), ["exalted", "divine"]);
+        let offer = |have: &str, have_amount, want_amount| Offer {
+            have_currency: have.into(),
+            have_amount,
+            want_amount,
+            stock: 1,
+            account: String::new(),
+        };
+        let offers = || vec![offer("exalted", 1.0, 1.0), offer("exalted", 45.0, 5.0), offer("exalted", 10.0, 1.0), offer("divine", 1.0, 1.0)];
+        let (kept, hidden) = honest(offers(), Some(&omen));
+        assert_eq!((kept.len(), kept[0].have_amount, hidden), (3, 45.0, 1));
+        assert_eq!(honest(offers(), None).1, 0);
     }
 
     #[test]

@@ -148,8 +148,8 @@ impl Overlay {
                     area.auto_shrink([false, true]).show(ui, |ui| filter_rows(ui, item, filters, fields));
                 }
                 search = search_row(ui, filters, &view.search, fields);
-                if results(ui, view, icons) {
-                    (search, exchange) = (true, false);
+                if let Some(wanted) = results(ui, view, icons) {
+                    (search, exchange) = (true, wanted);
                 }
             });
         });
@@ -308,6 +308,19 @@ mod tests {
             .into()
     }
 
+    /// Offers like those for a cheap omen.
+    fn coins() -> Vec<Offer> {
+        [(5.0, 1.0, 4), (7.0, 1.0, 1), (8.0, 1.0, 12), (45.0, 5.0, 30), (10.0, 1.0, 2), (10.0, 1.0, 7)]
+            .map(|(have_amount, want_amount, stock)| Offer {
+                have_currency: "exalted".into(),
+                have_amount,
+                want_amount,
+                stock,
+                account: "계정#1234".into(),
+            })
+            .into()
+    }
+
     #[test]
     fn every_phase_draws_and_leaves_the_keyboard_alone() {
         let phases = [
@@ -320,9 +333,10 @@ mod tests {
             loaded(Search::Failed("요청 한도에 도달했습니다.".into())),
             View { candidates: vec![("가".into(), "A".into())], filters: None, ..loaded(Search::Idle) },
             View { rates: Some(Rates { league: "Standard".into(), values: vec![("chaos", 180.0)] }), ..loaded(Search::Running(Instant::now())) },
-            loaded(Search::Offers(vec![])),
+            loaded(Search::Offers { offers: vec![], hidden: 0 }),
+            loaded(Search::Offers { offers: vec![], hidden: 3 }),
             loaded(Search::Login { page: String::new() }),
-            loaded(Search::Offers(offers())),
+            loaded(Search::Offers { offers: offers(), hidden: 14 }),
             loaded(Search::Done { total: 0, page: String::new(), listings: vec![] }),
             loaded(Search::Done { total: 120, page: String::new(), listings: listings() }),
         ];
@@ -473,7 +487,7 @@ mod tests {
             let filters = candidates.is_empty().then_some(filters);
             let rates = Some(Rates { league: "Standard".into(), values: vec![("exalted", 346.3), ("chaos", 21.2)] });
             let search = match item.stack_size {
-                Some(_) => Search::Offers(offers()),
+                Some(_) => Search::Offers { offers: coins(), hidden: 14 },
                 None => Search::Done { total: 42, page: String::new(), listings: market() },
             };
             let related = [("아트지리의 약속", Some(3.0)), ("필멸의 분노", None)];
@@ -481,8 +495,18 @@ mod tests {
                 quote: Some(trade::Quote { chaos: 1165.0, graph: vec![0.0, 12.0, -4.0, 8.0, 22.0, 18.0, 31.0], page: String::new() }),
                 related: related.map(|(name, chaos)| quotes::Related { name: name.into(), chaos, own: false }).into(),
                 divine: Some(782.5),
+                coin: None,
             };
-            let prices = if game == Game::Poe1 { prices } else { Default::default() };
+            let coin = item.stack_size.map(|_| trade::CoinPrice {
+                tag: "gnawed-rib".into(),
+                divine: 0.02456,
+                exalted: 9.04,
+                chaos: 0.407,
+                graph: vec![2.19, 4.61, 5.79, 11.95, 12.55, 7.67, -7.23],
+                time: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 12 * 60,
+                page: String::new(),
+            });
+            let prices = if game == Game::Poe1 { prices } else { quotes::Prices { coin, ..Default::default() } };
             let view = View { game: Some(game), item: Some(item), filters, candidates, rates, prices, ..loaded(search) };
             Overlay::new(Shared::new(view.into()), mpsc::channel().0)
         };
