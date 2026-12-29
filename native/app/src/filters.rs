@@ -225,6 +225,22 @@ pub struct Market {
     pub currency: Option<&'static str>,
 }
 
+impl Market {
+    /// Old listings and sellers who do not answer make prices look lower than they are.
+    pub const STATUS: Status = Status::Merchant;
+    pub const LISTED: Option<&'static str> = Some("3days");
+
+    /// Whether `widen` finds more.
+    pub fn narrow(&self) -> bool {
+        self.status == Status::Merchant || self.status == Status::Available && self.listed.is_some()
+    }
+
+    /// Everything that can be bought now, however old.
+    pub fn widen(&mut self) {
+        (self.status, self.listed) = (Status::Available, None);
+    }
+}
+
 pub fn times() -> [(Option<&'static str>, &'static str); 7] {
     [
         (None, t("등록 기간 제한 없음", "Listed any time")),
@@ -240,16 +256,16 @@ pub fn times() -> [(Option<&'static str>, &'static str); 7] {
 /// What sellers can ask for. The two games price in different orbs.
 pub fn currencies(game: Game) -> Vec<(Option<&'static str>, &'static str)> {
     let any = (None, t("모든 화폐", "Any currency"));
-    let divine = (Some("divine"), t("디바인 오브만", "Divine orbs only"));
+    let divine = (Some("divine"), t("신성한 오브만", "Divine orbs only"));
     let chaos = (Some("chaos"), t("카오스 오브만", "Chaos orbs only"));
     match game {
-        Game::Poe1 => vec![any, chaos, divine, (Some("chaos_divine"), t("카오스와 디바인", "Chaos and divine"))],
+        Game::Poe1 => vec![any, chaos, divine, (Some("chaos_divine"), t("카오스와 신성한 오브", "Chaos and divine"))],
         Game::Poe2 => vec![
             any,
             (Some("exalted"), t("엑잘티드 오브만", "Exalted orbs only")),
             divine,
             chaos,
-            (Some("exalted_divine"), t("엑잘티드와 디바인", "Exalted and divine")),
+            (Some("exalted_divine"), t("엑잘티드와 신성한 오브", "Exalted and divine")),
         ],
     }
 }
@@ -711,7 +727,7 @@ impl Filters {
 
         Self {
             game: item.game,
-            market: Market { status: Status::Available, listed: None, currency },
+            market: Market { status: Market::STATUS, listed: Market::LISTED, currency },
             name: named.then(|| if english { &item.ref_name } else { &item.name }.clone()),
             base_query,
             discriminator,
@@ -832,6 +848,22 @@ impl Filters {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn prices_come_from_fresh_instant_buyouts() {
+        for game in [Game::Poe1, Game::Poe2] {
+            let mut filters = Filters::new(&sample(game, Rarity::Rare, "장갑"), vec![]);
+            let query = filters.query();
+            let listed = |query: &Query| query.filters.more.iter().find(|more| more.key == "indexed").map(|more| more.value.clone());
+            assert_eq!((query.status, listed(&query)), (Status::Merchant, Some(FilterValue::Option("3days".into()))));
+            assert!(filters.market.narrow());
+            filters.market.widen();
+            let query = filters.query();
+            assert_eq!((query.status, listed(&query)), (Status::Available, None));
+            assert!(!filters.market.narrow());
+        }
+    }
+
     pub fn sample(game: Game, rarity: Rarity, class: &str) -> ParsedItem {
         ParsedItem {
             game,

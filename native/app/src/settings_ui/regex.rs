@@ -7,7 +7,7 @@ use egui::{Align, Button, Color32, CornerRadius, FontId, Frame, Label, Margin, R
 use super::{Screen, Slot, choice, gold, hint};
 use crate::settings::{Hotkey, LONGEST_SEARCH, SEARCHES, Search, SearchList, t};
 use crate::stash_regex::{Affix, KINDS, Kind, Modifier, Recipe, groups};
-use crate::ui::{BAR, BUTTON, ERROR, FAINT, GOLD, INSTANT, MUTED, PREFIX, SUFFIX, TEXT, heading, muted};
+use crate::ui::style::{BAR, BUTTON, CHOSEN, ERROR, FAINT, INSTANT, MUTED, PREFIX, SUFFIX, TEXT, heading, muted};
 
 const ROW: f32 = 26.0;
 
@@ -101,7 +101,7 @@ fn toggle(ui: &mut Ui, on: bool, text: &str, color: Color32) -> bool {
 
 fn chip(ui: &mut Ui, on: bool, text: &str) -> bool {
     let text = RichText::new(text).size(13.0);
-    let button = if on { Button::new(text.color(BAR)).fill(GOLD).stroke(Stroke::NONE) } else { Button::new(text.color(MUTED)) };
+    let button = if on { Button::new(text.color(BAR)).fill(CHOSEN).stroke(Stroke::NONE) } else { Button::new(text.color(MUTED)) };
     ui.add(button.min_size(vec2(0.0, 26.0))).clicked()
 }
 
@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn the_buttons_choose() {
         let ctx = egui::Context::default();
-        crate::ui::install_style(&ctx);
+        crate::ui::style::install_style(&ctx);
         let mut screen = screen(Kind::Waystone, 0, 0);
         let run = |screen: &mut Screen, events| {
             let screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), SIZE.into()));
@@ -521,7 +521,7 @@ mod tests {
             let mut styled = false;
             let mut draw = |ui: &mut Ui| {
                 if !std::mem::replace(&mut styled, true) {
-                    crate::ui::install_style(ui.ctx());
+                    crate::ui::style::install_style(ui.ctx());
                 }
                 screen.ui(ui);
             };

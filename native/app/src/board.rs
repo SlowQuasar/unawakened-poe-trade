@@ -7,10 +7,13 @@ use egui::{
 };
 
 use crate::settings::{Anchor, Corner, SEARCHES, Search, SearchList, Settings, t};
-use crate::ui::{BAR, BUTTON, ERROR, GOLD, MUTED, PANEL, TEXT, muted};
+use crate::ui::style::{BAR, BUTTON, ERROR, MUTED, PANEL, TEXT, muted};
+use crate::ui::{UpdateChoice, update_line};
 
 const ROW: f32 = 30.0;
 const HANDLE: f32 = 16.0;
+/// Room for the line about a new version.
+const UPDATE_WIDTH: f32 = 312.0;
 /// How long the delete button must be held.
 const HOLD: f64 = 1.0;
 const CORNERS: [Corner; 4] = [Corner::Tl, Corner::Tr, Corner::Br, Corner::Bl];
@@ -29,8 +32,8 @@ pub enum Action {
     Paste(String),
     /// Whether to open them at the saved searches.
     Settings(bool),
-    /// Start the new version.
-    Restart,
+    /// What to do with the new version.
+    Update(UpdateChoice),
 }
 
 #[derive(Default)]
@@ -256,6 +259,15 @@ impl Board {
         let mut add_below = None;
         let actions = [(t("수정하기", "Edit"), self.menu_options), (t("이동하기", "Move"), self.moving == Some(Widget::Menu))];
         let picked = self.widget(ctx, Widget::Menu, &mut anchor, &actions, |ui, board| {
+            if let Some(version) = &board.update {
+                // Along the upper edge of the menu, over its margin. The rows below may be wider.
+                let (line, _) = ui.allocate_exact_size(vec2(UPDATE_WIDTH, 24.0), Sense::hover());
+                let drawn = ctx.memory(|memory| memory.area_rect(Id::unique(Widget::Menu))).map_or(0.0, |rect| rect.width());
+                let size = vec2(drawn.max(UPDATE_WIDTH + 8.0), 28.0);
+                if let Some(choice) = update_line(ui, Rect::from_min_size(line.min - vec2(4.0, 4.0), size), version, false) {
+                    *action = Some(Action::Update(choice));
+                }
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if gear_button(ui) {
@@ -285,19 +297,12 @@ impl Board {
                 .id(Id::unique("paste"))
                 .hint_text(t("가격 검색 (Ctrl + V)", "Price check (Ctrl + V)"))
                 .desired_rows(1)
-                .desired_width(180.0);
+                .desired_width(if board.update.is_some() { UPDATE_WIDTH } else { 180.0 });
             if ui.add(field).changed() {
                 // Items have many lines; a typed letter is none.
                 let text = std::mem::take(&mut board.paste);
                 if text.trim().contains('\n') {
                     *action = Some(Action::Paste(text));
-                }
-            }
-            if let Some(version) = &board.update {
-                let text = format!("{version} {}", t("업데이트: 다시 시작", "is ready: restart"));
-                let button = egui::Button::new(RichText::new(text).color(PANEL)).fill(GOLD).stroke(Stroke::NONE);
-                if ui.add(button.min_size(vec2(0.0, ROW))).clicked() {
-                    *action = Some(Action::Restart);
                 }
             }
         });
@@ -413,7 +418,7 @@ pub mod tests {
     impl Player {
         fn new() -> Self {
             let ctx = Context::default();
-            crate::ui::install_style(&ctx);
+            crate::ui::style::install_style(&ctx);
             let mut player = Self { ctx, board: Board::default(), settings: saved(), time: 0.0 };
             player.frame(vec![]);
             player.frame(vec![]);
@@ -549,19 +554,20 @@ pub mod tests {
         player.board.update = Some("2026.12.2".into());
         player.frame(vec![]);
         player.frame(vec![]);
-        assert!(player.rect(Widget::Menu).height() > height + ROW);
-        let button = player.rect(Widget::Menu).left_bottom() + vec2(60.0, -18.0);
-        assert_eq!(player.click(button), Some(Action::Restart));
+        assert!(player.rect(Widget::Menu).height() > height + 24.0);
+        let corner = player.rect(Widget::Menu).right_top();
+        assert_eq!(player.click(corner + vec2(-90.0, 14.0)), Some(Action::Update(UpdateChoice::Restart)));
+        assert_eq!(player.click(corner + vec2(-25.0, 14.0)), Some(Action::Update(UpdateChoice::Later)));
     }
 
     /// See snapshot.rs for how to run it; it does nothing otherwise.
     #[test]
     fn snapshot() {
-        let (mut board, mut settings) = (Board { moving: Some(Widget::List(0)), update: Some("2026.12.2".into()), ..Default::default() }, saved());
+        let (mut board, mut settings) = (Board { moving: Some(Widget::List(0)), update: Some("2026.12.12".into()), ..Default::default() }, saved());
         let mut styled = false;
         let mut draw = |ui: &mut Ui| {
             if !std::mem::replace(&mut styled, true) {
-                crate::ui::install_style(ui.ctx());
+                crate::ui::style::install_style(ui.ctx());
             }
             board.ui(ui.ctx(), &mut settings);
         };

@@ -11,7 +11,7 @@ use crate::platform;
 use crate::settings::{
     self, COMMANDS, Command, Hotkey, LONGEST_SEARCH, RANGES, SEARCHES, Search, SearchList, Settings, TOOLS, Tool, ZOOMS, t,
 };
-use crate::ui::{BAR, BUTTON, ERROR, GOLD, MUTED, PANEL, TEXT, close_button, muted};
+use crate::ui::style::{BAR, BUTTON, CHOSEN, ERROR, MUTED, PANEL, TEXT, close_button, muted};
 use crate::update::{self, LEAGUES, REPOSITORY, State, VERSION};
 
 /// Logical pixels before the window size setting.
@@ -189,7 +189,7 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 fn gold(text: &str) -> Button<'static> {
-    Button::new(RichText::new(text).color(PANEL)).fill(GOLD).stroke(Stroke::NONE)
+    Button::new(RichText::new(text).color(PANEL)).fill(CHOSEN).stroke(Stroke::NONE)
 }
 
 fn choice(ui: &mut Ui, selected: bool, text: &str) -> bool {
@@ -681,7 +681,7 @@ impl Screen {
             None => self.maker.key(),
         };
         let text = match now {
-            _ if waiting => RichText::new(t("키를 누르세요…", "Press the keys…")).color(GOLD),
+            _ if waiting => RichText::new(t("키를 누르세요…", "Press the keys…")).color(CHOSEN),
             Some(key) => RichText::new(key.to_string()),
             None => muted(t("키 없음", "no key")),
         };
@@ -858,7 +858,7 @@ mod tests {
     fn every_page_draws_and_settles() {
         for page in MENU_GROUPS.concat() {
             let ctx = egui::Context::default();
-            crate::ui::install_style(&ctx);
+            crate::ui::style::install_style(&ctx);
             let mut screen = Screen { page, ..Screen::new(false) };
             for _ in 0..3 {
                 let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), SIZE.into()));
@@ -881,7 +881,7 @@ mod tests {
             let mut styled = false;
             let mut draw = |ui: &mut Ui| {
                 if !std::mem::replace(&mut styled, true) {
-                    crate::ui::install_style(ui.ctx());
+                    crate::ui::style::install_style(ui.ctx());
                 }
                 screen.ui(ui);
             };

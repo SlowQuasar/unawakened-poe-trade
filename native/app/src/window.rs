@@ -158,7 +158,7 @@ fn create_settings(event_loop: &ActiveEventLoop, prices: &Window, from_game: boo
         ));
     }
     let surface = Surface::new(event_loop, attributes.with_inner_size(PhysicalSize::new(size[0], size[1])))?;
-    ui::install_style(&surface.egui);
+    ui::style::install_style(&surface.egui);
     // Kept while the window is open, so the size buttons stay under the pointer.
     surface.egui.set_zoom_factor(zoom);
     surface.window.focus_window();
