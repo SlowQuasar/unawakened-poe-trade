@@ -1,11 +1,13 @@
 //! What is searched for: the name of the item, its properties and its modifiers.
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use egui::{Align, Color32, CornerRadius, FontId, Frame, Galley, Id, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align, Color32, CornerRadius, FontId, Frame, Galley, Id, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Ui, Vec2, pos2, vec2};
 use core_types::{Affix, StatKind, StatLine};
 use item::{ParsedItem, Rarity};
 use crate::filters::{Filters, Property, PropertyRow, StatRow};
 use crate::font::bold;
+use crate::pictures;
 use crate::platform;
 use crate::settings::t;
 use super::style::{BAR, CHOSEN, CORRUPTED, FAINT, MUTED, PANEL, PREFIX, SUFFIX, TEXT, UNIQUE, WARNING, heading, muted};
@@ -240,8 +242,11 @@ fn property_row(ui: &mut Ui, fields: &mut Fields, index: usize, row: &mut Proper
     filter_row(ui, fields, id, row.property.text(row.value), &mut row.enabled, true, numbers, Labels::none());
 }
 
+/// The pictures on the screen, by address.
+pub(super) type Pictures = HashMap<&'static str, TextureHandle>;
+
 /// Returns the English name of the unique that was clicked.
-pub(super) fn unique_picker(ui: &mut Ui, item: &ParsedItem, candidates: &[(String, String)]) -> Option<String> {
+pub(super) fn unique_picker(ui: &mut Ui, item: &ParsedItem, candidates: &[(String, String)], pictures: &mut Pictures) -> Option<String> {
     let mut picked = None;
     Frame::new().fill(BAR).corner_radius(4).inner_margin(8).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -250,12 +255,33 @@ pub(super) fn unique_picker(ui: &mut Ui, item: &ParsedItem, candidates: &[(Strin
             _ => format!("미확인 {}입니다. 어떤 아이템인가요?", item.base_type),
         });
     });
+    let addresses: Vec<_> = candidates.iter().map(|(_, ref_name)| pictures::address(item.game, ref_name)).collect();
+    pictures::fetch(ui.ctx(), addresses.iter().copied().flatten());
+    let mut rows = candidates.iter().zip(addresses);
     egui::ScrollArea::vertical().id_salt("uniques").auto_shrink([false, true]).show(ui, |ui| {
-        for pair in candidates.chunks(2) {
+        for _ in 0..candidates.len().div_ceil(2) {
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 14.0) / 2.0;
-                for (name, ref_name) in pair {
-                    if ui.add_sized([width, 40.0], egui::Button::new(name)).clicked() {
+                for ((name, ref_name), address) in rows.by_ref().take(2) {
+                    let button = ui.add_sized([width, 60.0], egui::Button::new(""));
+                    let inside = button.rect.shrink(6.0);
+                    let place = Rect::from_min_size(inside.min, Vec2::splat(inside.height()));
+                    if let Some(address) = address {
+                        if !pictures.contains_key(address)
+                            && let Some(picture) = pictures::get(address)
+                        {
+                            pictures.insert(address, ui.ctx().load_texture(address, picture, egui::TextureOptions::LINEAR));
+                        }
+                        if let Some(picture) = pictures.get(address) {
+                            let size = picture.resolution_vec2();
+                            let size = size * (place.width() / size.max_elem());
+                            egui::Image::new((picture.id(), size)).paint_at(ui, Rect::from_center_size(place.center(), size));
+                        }
+                    }
+                    let left = place.right() + 10.0;
+                    let text = ui.painter().layout(name.clone(), FontId::proportional(14.0), TEXT, inside.right() - left);
+                    ui.painter().galley(pos2(left, inside.center().y - text.size().y / 2.0), text, TEXT);
+                    if button.clicked() {
                         picked = Some(ref_name.clone());
                     }
                 }

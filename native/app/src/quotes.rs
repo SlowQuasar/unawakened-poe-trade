@@ -248,16 +248,46 @@ pub fn likely_paid_in(coin: &CoinPrice) -> Vec<&'static str> {
     all
 }
 
-/// Offers below this part of the price are bait or a typing error.
-const HONEST: f64 = 0.5;
+/// The offers that are left out, because they are far off the price.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LeftOut {
+    pub count: usize,
+    /// How many times the price the nearest one asks for.
+    pub nearest: Option<f64>,
+}
 
-/// Leaves out the offers that nobody will honour, and says how many those were.
-pub fn honest(offers: Vec<Offer>, coin: Option<&CoinPrice>) -> (Vec<Offer>, usize) {
-    let all = offers.len();
-    let fair = |offer: &Offer| coin.and_then(|coin| coin.within(&offer.have_currency)).unwrap_or(0.0);
-    let kept: Vec<_> = offers.into_iter().filter(|offer| offer.have_amount / offer.want_amount >= fair(offer) * HONEST).collect();
-    let hidden = all - kept.len();
-    (kept, hidden)
+/// How many times more or less than the price an offer may ask for. Many players just write down
+/// "1 divine" for something that costs a thousandth of that. A doubtful price is no strict judge.
+pub fn tolerance(coin: &CoinPrice) -> f64 {
+    if coin.doubtful() { 5.0 } else { 2.0 }
+}
+
+/// Leaves out the offers that have nothing to do with the price.
+pub fn honest(offers: Vec<Offer>, coin: Option<&CoinPrice>) -> (Vec<Offer>, LeftOut) {
+    let Some(coin) = coin else { return (offers, LeftOut::default()) };
+    let limit = tolerance(coin);
+    let mut left_out = LeftOut::default();
+    let kept = offers
+        .into_iter()
+        .filter(|offer| {
+            let Some(fair) = coin.within(&offer.have_currency).filter(|fair| *fair > 0.0) else { return true };
+            let times = offer.have_amount / offer.want_amount / fair;
+            if (1.0 / limit..=limit).contains(&times) {
+                return true;
+            }
+            left_out.count += 1;
+            if left_out.nearest.is_none_or(|nearest| times.ln().abs() < nearest.ln().abs()) {
+                left_out.nearest = Some(times);
+            }
+            false
+        })
+        .collect();
+    (kept, left_out)
+}
+
+/// How far the price has moved in the last week, in percent.
+pub fn moved(graph: &[f64]) -> Option<f64> {
+    graph.last().copied().filter(|_| graph.len() > 1)
 }
 
 /// Rare gear is what poeprices.info can judge. It reads English only.
@@ -313,6 +343,7 @@ mod tests {
             graph: vec![],
             time: 0,
             page: String::new(),
+            traded: Some(1000.0),
         };
         let omen = coin("omen-of-bartering", 0.025);
         assert_eq!(paid_in(&omen), ["divine", "exalted", "chaos"]);
@@ -330,8 +361,16 @@ mod tests {
         };
         let offers = || vec![offer("exalted", 1.0, 1.0), offer("exalted", 45.0, 5.0), offer("exalted", 10.0, 1.0), offer("divine", 1.0, 1.0)];
         let (kept, hidden) = honest(offers(), Some(&omen));
-        assert_eq!((kept.len(), kept[0].have_amount, hidden), (3, 45.0, 1));
-        assert_eq!(honest(offers(), None).1, 0);
+        // Bait at a ninth of the price, and one divine orb for what costs a fortieth of it.
+        assert_eq!((kept.len(), kept[0].have_amount, hidden.count), (2, 45.0, 2));
+        assert!(hidden.nearest.is_some_and(|times| (times - 1.0 / 9.2).abs() < 1e-9));
+        let (kept, hidden) = honest(offers(), None);
+        assert_eq!((kept.len(), hidden), (4, LeftOut::default()));
+        // With few trades the price itself may be wrong.
+        let rune = CoinPrice { traded: Some(15.0), ..coin("ancient-rune-of-prowess", 0.00085) };
+        let (kept, hidden) = honest(vec![offer("exalted", 1.0, 1.0), offer("divine", 1.0, 1.0)], Some(&rune));
+        assert_eq!((kept.len(), hidden.count), (1, 1));
+        assert_eq!((moved(&[1.0, -7.0]), moved(&[1.0])), (Some(-7.0), None));
     }
 
     #[test]

@@ -9,6 +9,7 @@ mod font;
 mod keys;
 mod login;
 mod notice;
+mod pictures;
 mod platform;
 mod poe1;
 mod quotes;

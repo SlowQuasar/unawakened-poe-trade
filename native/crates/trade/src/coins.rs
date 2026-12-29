@@ -50,6 +50,9 @@ struct Coin {
     page: String,
     divine: f64,
     graph: Vec<f64>,
+    /// Unknown in lists that were kept by 2026.12.12.
+    #[serde(default)]
+    traded: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,9 +68,18 @@ pub struct CoinPrice {
     /// In seconds since 1970.
     pub time: u64,
     pub page: String,
+    /// How many changed hands lately.
+    pub traded: Option<f64>,
 }
 
+/// A price from fewer pieces than this says little: a single trade moves it.
+const FEW: f64 = 30.0;
+
 impl CoinPrice {
+    pub fn doubtful(&self) -> bool {
+        self.traded.is_some_and(|traded| traded < FEW)
+    }
+
     pub fn within(&self, currency: &str) -> Option<f64> {
         match currency {
             "divine" => Some(self.divine),
@@ -102,6 +114,7 @@ impl Coins {
             graph: coin.graph.clone(),
             time: list.time,
             page: page(&self.league, kind, &coin.page),
+            traded: coin.traded,
         })
     }
 
@@ -145,6 +158,7 @@ impl List {
         struct Line {
             id: String,
             primary_value: Option<f64>,
+            volume_primary_value: Option<f64>,
             #[serde(default)]
             sparkline: Sparkline,
         }
@@ -182,7 +196,7 @@ impl List {
                 let value = line.primary_value.filter(|value| *value > 0.0)?;
                 let graph = line.sparkline.data.into_iter().flatten().collect();
                 let (name, page) = names.remove(&line.id)?;
-                Some((name, Coin { tag: line.id, page, divine: value * divine, graph }))
+                Some((name, Coin { tag: line.id, page, divine: value * divine, graph, traded: line.volume_primary_value.map(|volume| volume / value) }))
             })
             .collect();
         Ok(Self { time: now, exalted: exalted / divine, chaos: chaos / divine, coins })
@@ -203,7 +217,7 @@ mod tests {
 
     const LIST: &str = r#"{"core":{"primary":"divine","rates":{"exalted":368.0,"chaos":16.0}},
         "items":[{"id":"omen-of-bartering","name":"Omen of Bartering","detailsId":"omen-of-bartering"},{"id":"x","name":"X"}],
-        "lines":[{"id":"omen-of-bartering","primaryValue":0.025,"sparkline":{"totalChange":-7,"data":[null,2.5,-7]}},{"id":"x","primaryValue":null}]}"#;
+        "lines":[{"id":"omen-of-bartering","primaryValue":0.025,"volumePrimaryValue":0.5,"sparkline":{"totalChange":-7,"data":[null,2.5,-7]}},{"id":"x","primaryValue":null}]}"#;
 
     #[test]
     fn prices_in_every_currency() {
@@ -213,6 +227,8 @@ mod tests {
         assert_eq!((price.tag.as_str(), price.divine, price.time), ("omen-of-bartering", 0.025, 1000));
         assert!((price.exalted - 9.2).abs() < 1e-9 && (price.chaos - 0.4).abs() < 1e-9);
         assert_eq!(price.graph, [2.5, -7.0]);
+        assert!(price.doubtful() && price.traded.is_some_and(|traded| (traded - 20.0).abs() < 1e-9));
+        assert!(!CoinPrice { traded: Some(400.0), ..price.clone() }.doubtful() && !CoinPrice { traded: None, ..price }.doubtful());
         assert_eq!(coins.price("X"), None);
         // The same prices when the site counts in exalted orbs.
         let other = LIST.replace(r#""divine","rates":{"exalted":368.0,"chaos":16.0}"#, r#""exalted","rates":{"divine":0.0027173913,"chaos":0.0434782609}"#);

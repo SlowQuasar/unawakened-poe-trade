@@ -14,7 +14,7 @@ use trade::{Client, CoinList, CoinPrice, Coins, Economy, Listing, Offer};
 use crate::filters::Filters;
 use crate::login;
 use crate::platform::{self, Event};
-use crate::quotes::{self, Prediction, Prices, Wanted};
+use crate::quotes::{self, LeftOut, Prediction, Prices, Wanted};
 use crate::settings::{self, Tool, t};
 
 #[derive(Default)]
@@ -32,8 +32,7 @@ pub enum Search {
     /// Currency exchange offers, grouped by currency, the best price first.
     Offers {
         offers: Vec<Offer>,
-        /// How many were left out because they are far below the price.
-        hidden: usize,
+        hidden: LeftOut,
     },
     /// The exchange only answers people who are logged in. `page` shows it in the browser.
     Login { page: String },
@@ -894,15 +893,13 @@ impl Worker {
         }
         // An old price is no reason to leave something out.
         let fair = coin.filter(|coin| unix_time().saturating_sub(coin.time) < 24 * 60 * 60);
-        let mut left_out = 0;
         for have in ways {
             let (league, tag) = (league.clone(), tag.to_owned());
             match self.ask(move |client| client.exchange(game, &league, &tag, &have))? {
                 Ok(offers) => {
                     let (offers, hidden) = quotes::honest(offers, fair.as_ref());
-                    left_out += hidden;
-                    if !offers.is_empty() {
-                        return Some(Search::Offers { offers: best_offers(offers), hidden: left_out });
+                    if !offers.is_empty() || hidden.count > 0 {
+                        return Some(Search::Offers { offers: best_offers(offers), hidden });
                     }
                 }
                 Err(trade::Error::Http { status: 401, .. }) => {
@@ -916,7 +913,7 @@ impl Worker {
                 Err(error) => return Some(failed(&error, (!again).then_some(true))),
             }
         }
-        Some(Search::Offers { offers: vec![], hidden: left_out })
+        Some(Search::Offers { offers: vec![], hidden: LeftOut::default() })
     }
 
     /// None: given up, or there is nothing to search.
@@ -996,14 +993,14 @@ mod tests {
     fn learns_how_long_a_search_takes() {
         let ago = |ms| Search::Running(Instant::now() - Duration::from_millis(ms));
         let mut view = View { search: ago(1000), ..Default::default() };
-        view.finish(Search::Offers { offers: vec![], hidden: 0 });
+        view.finish(Search::Offers { offers: vec![], hidden: LeftOut::default() });
         let near = |view: &View, ms: f32| (view.usual.unwrap().as_secs_f32() * 1000.0 - ms).abs() < 50.0;
         assert!(near(&view, 1000.0));
         view.search = ago(2000);
-        view.finish(Search::Offers { offers: vec![], hidden: 0 });
+        view.finish(Search::Offers { offers: vec![], hidden: LeftOut::default() });
         assert!(near(&view, 1300.0));
         // Neither a repeated search nor a failed one says anything about the next one.
-        for (ms, end) in [(5, Search::Offers { offers: vec![], hidden: 0 }), (9000, Search::Failed(String::new())), (9000, Search::Limited { until: Instant::now(), again: None })] {
+        for (ms, end) in [(5, Search::Offers { offers: vec![], hidden: LeftOut::default() }), (9000, Search::Failed(String::new())), (9000, Search::Limited { until: Instant::now(), again: None })] {
             view.search = ago(ms);
             view.finish(end);
             assert!(near(&view, 1300.0));

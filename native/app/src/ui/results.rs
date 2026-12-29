@@ -1,7 +1,7 @@
 //! The search button, what the search found, and the prices of other sites.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, pos2, vec2};
 use trade::{CoinPrice, Listing, Offer, Status};
 use crate::filters::{Filters, Market, Property, PropertyRow, currencies, times};
 use crate::font::bold;
@@ -120,6 +120,14 @@ fn last_week(ui: &mut Ui, graph: &[f64]) {
     ui.label(RichText::new(label).small().color(color));
 }
 
+fn factor(times: f64) -> String {
+    match times {
+        10.0.. => format!("{times:.0}"),
+        0.1.. => format!("{times:.1}"),
+        _ => short(times),
+    }
+}
+
 /// What currency costs on the exchange inside the game, and how old that price is.
 fn coin_row(ui: &mut Ui, coin: &CoinPrice, icons: &Icons) {
     let ways = quotes::paid_in(coin);
@@ -127,10 +135,12 @@ fn coin_row(ui: &mut Ui, coin: &CoinPrice, icons: &Icons) {
     ui.horizontal(|ui| {
         ui.set_min_height(26.0);
         ui.label(muted(t("시세", "worth")).small());
-        price(ui, 18.0, worth(ways[0]), ways[0], icons);
+        let color = if coin.doubtful() { MUTED } else { Color32::WHITE };
+        ui.label(RichText::new(short(worth(ways[0]))).font(bold(18.0)).color(color));
+        coin_icon(ui, ways[0], 20.0, icons);
         for currency in &ways[1..] {
             ui.label(muted("=").small());
-            ui.label(RichText::new(short(worth(currency))).font(bold(14.0)));
+            ui.label(RichText::new(short(worth(currency))).font(bold(14.0)).color(if coin.doubtful() { MUTED } else { TEXT }));
             coin_icon(ui, currency, 17.0, icons);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -150,7 +160,12 @@ fn coin_row(ui: &mut Ui, coin: &CoinPrice, icons: &Icons) {
                 let count = short(1.0 / coin.divine);
                 ui.label(muted(if t("ko", "en") == "en" { format!("= {count}") } else { format!("= {count}개") }).small());
             }
-            last_week(ui, &coin.graph);
+            if let Some(moved) = quotes::moved(&coin.graph) {
+                sparkline(ui, &coin.graph);
+                let (sign, color) = if moved > 0.0 { ("▲", INSTANT) } else if moved < 0.0 { ("▼", ERROR) } else { ("±", MUTED) };
+                let label = format!("{sign} {:.0}% · {}", moved.abs(), t("7일", "7 days"));
+                ui.label(RichText::new(label).small().color(color));
+            }
         });
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
         let minutes = now.saturating_sub(coin.time) / 60;
@@ -158,6 +173,13 @@ fn coin_row(ui: &mut Ui, coin: &CoinPrice, icons: &Icons) {
         let color = if minutes > 90 { WARNING } else { MUTED };
         let text = format!("{} · {}", t("게임 내 화폐 거래소의 마지막 시세", "last price on the currency exchange in the game"), since(minutes as i64));
         ui.label(RichText::new(text).small().color(color));
+        if let Some(traded) = coin.traded.filter(|_| coin.doubtful()) {
+            let count = traded.round().max(1.0);
+            ui.colored_label(WARNING, RichText::new(match t("ko", "en") {
+                "en" => format!("Doubtful: only about {count} were traded lately."),
+                _ => format!("믿기 어려운 시세입니다. 최근 거래된 것이 약 {count}개뿐입니다."),
+            }).small());
+        }
     });
 }
 
@@ -168,7 +190,7 @@ fn ways_row(ui: &mut Ui, view: &mut View, icons: &Icons) -> bool {
     let shown = match &view.search {
         Search::Offers { offers, .. } => view.pay.or(offers.first().and_then(|offer| {
             quotes::paid_in(coin).into_iter().find(|way| *way == offer.have_currency)
-        })),
+        })).or(quotes::likely_paid_in(coin).first().copied()),
         Search::Running(_) if view.pay.is_some() => view.pay,
         _ => return false,
     };
@@ -398,10 +420,17 @@ fn found_things(ui: &mut Ui, view: &mut View, icons: &Icons) -> bool {
                 .inner;
         }
         Search::Offers { offers, hidden } if offers.is_empty() => {
-            ui.label(muted(match hidden {
-                0 => t("교환소에 매물이 없습니다.", "The exchange has no offers."),
-                _ => t("시세에 가까운 교환 매물이 없습니다.", "No offer on the exchange is near the price."),
-            }));
+            match hidden.nearest {
+                None => _ = ui.label(muted(t("교환소에 매물이 없습니다.", "The exchange has no offers."))),
+                Some(nearest) => {
+                    ui.colored_label(WARNING, t("믿을 만한 매물이 없습니다.", "None of the offers can be trusted."));
+                    let (count, nearest) = (hidden.count, factor(nearest));
+                    ui.label(muted(match t("ko", "en") {
+                        "en" => format!("All {count} offers are far off the price. The nearest asks for {nearest} times as much."),
+                        _ => format!("올라온 매물 {count}개가 모두 시세와 크게 다릅니다. 가장 가까운 것도 시세의 {nearest}배입니다."),
+                    }));
+                }
+            }
             return ui.button(t("일반 검색으로 찾기", "Search the listings instead")).clicked();
         }
         Search::Offers { offers, hidden } => {
@@ -417,11 +446,11 @@ fn found_things(ui: &mut Ui, view: &mut View, icons: &Icons) -> bool {
                         index += 1;
                     }
                 }
-                if *hidden > 0 {
+                if hidden.count > 0 {
                     ui.add_space(6.0);
                     ui.label(muted(match t("ko", "en") {
-                        "en" => format!("{hidden} offers below half the price are left out."),
-                        _ => format!("시세의 절반도 안 되는 매물 {hidden}개는 뺐습니다."),
+                        "en" => format!("{} offers that are far off the price are left out.", hidden.count),
+                        _ => format!("시세와 크게 다른 매물 {}개는 뺐습니다.", hidden.count),
                     }).small());
                 }
             });

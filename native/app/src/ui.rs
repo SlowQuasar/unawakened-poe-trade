@@ -16,7 +16,7 @@ use crate::worker::{Job, Search, Shared};
 use style::{BORDER, ERROR, Icons, PANEL, SIDE, install_style, muted};
 use header::header;
 pub use header::{UpdateChoice, update_line};
-use conditions::{Fields, chips, filter_rows, name_bar, unique_picker};
+use conditions::{Fields, Pictures, chips, filter_rows, name_bar, unique_picker};
 use results::{quote_row, results, search_row};
 
 pub struct Overlay {
@@ -32,13 +32,14 @@ pub struct Overlay {
     /// The version the user does not want to hear about again.
     later: Option<String>,
     fields: Fields,
+    pictures: Pictures,
     board: Board,
     toggle: crate::settings_ui::ToggleKey,
 }
 
 impl Overlay {
     pub fn new(view: Shared, jobs: Sender<Job>) -> Self {
-        Self { view, jobs, icons: None, styled: false, revision: 0, update: None, later: None, fields: Fields::default(), board: Board::default(), toggle: Default::default() }
+        Self { view, jobs, icons: None, styled: false, revision: 0, update: None, later: None, fields: Fields::default(), pictures: Pictures::new(), board: Board::default(), toggle: Default::default() }
     }
 
     /// The parts of the board that were drawn last.
@@ -98,6 +99,7 @@ impl Overlay {
         if new_item {
             fields.editing = None;
             fields.collapsed = false;
+            self.pictures.clear();
             self.update = crate::update::ready().filter(|version| self.later.as_ref() != Some(version));
             ui.memory_mut(|m| m.stop_text_input());
         }
@@ -132,7 +134,7 @@ impl Overlay {
                     return;
                 };
                 if !view.candidates.is_empty() {
-                    identified = unique_picker(ui, item, &view.candidates);
+                    identified = unique_picker(ui, item, &view.candidates, &mut self.pictures);
                 }
                 let Some(filters) = &mut view.filters else { return };
                 name_bar(ui, item, filters);
@@ -333,10 +335,10 @@ mod tests {
             loaded(Search::Failed("요청 한도에 도달했습니다.".into())),
             View { candidates: vec![("가".into(), "A".into())], filters: None, ..loaded(Search::Idle) },
             View { rates: Some(Rates { league: "Standard".into(), values: vec![("chaos", 180.0)] }), ..loaded(Search::Running(Instant::now())) },
-            loaded(Search::Offers { offers: vec![], hidden: 0 }),
-            loaded(Search::Offers { offers: vec![], hidden: 3 }),
+            loaded(Search::Offers { offers: vec![], hidden: Default::default() }),
+            loaded(Search::Offers { offers: vec![], hidden: quotes::LeftOut { count: 3, nearest: Some(1170.0) } }),
             loaded(Search::Login { page: String::new() }),
-            loaded(Search::Offers { offers: offers(), hidden: 14 }),
+            loaded(Search::Offers { offers: offers(), hidden: quotes::LeftOut { count: 14, nearest: Some(0.1) } }),
             loaded(Search::Done { total: 0, page: String::new(), listings: vec![] }),
             loaded(Search::Done { total: 120, page: String::new(), listings: listings() }),
         ];
@@ -487,7 +489,7 @@ mod tests {
             let filters = candidates.is_empty().then_some(filters);
             let rates = Some(Rates { league: "Standard".into(), values: vec![("exalted", 346.3), ("chaos", 21.2)] });
             let search = match item.stack_size {
-                Some(_) => Search::Offers { offers: coins(), hidden: 14 },
+                Some(_) => Search::Offers { offers: coins(), hidden: quotes::LeftOut { count: 14, nearest: Some(0.1) } },
                 None => Search::Done { total: 42, page: String::new(), listings: market() },
             };
             let related = [("아트지리의 약속", Some(3.0)), ("필멸의 분노", None)];
@@ -505,6 +507,7 @@ mod tests {
                 graph: vec![2.19, 4.61, 5.79, 11.95, 12.55, 7.67, -7.23],
                 time: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 12 * 60,
                 page: String::new(),
+                traded: Some(16_700.0),
             });
             let prices = if game == Game::Poe1 { prices } else { quotes::Prices { coin, ..Default::default() } };
             let view = View { game: Some(game), item: Some(item), filters, candidates, rates, prices, ..loaded(search) };
@@ -531,7 +534,32 @@ mod tests {
             let height = if name == "amulet" { 1300 } else { 850 };
             crate::snapshot::save(name, &mut |ui| overlay.ui(ui), [575, height], 1.25);
         }
+        {
+            let folder = root.join("data/poe2/ko");
+            let (names, stats) = (item::GameData::load(&folder).unwrap(), item::StatData::load(&folder).unwrap());
+            let text = "아이템 종류: 반지\n아이템 희귀도: 고유\n사파이어 반지\n--------\n아이템 레벨: 80\n--------\n미확인";
+            let item = item::parse(text, Game::Poe2, &names).unwrap();
+            assert!(item::match_stats(&item, &stats).is_empty());
+            let candidates: Vec<_> = names.uniques_of(&item.ref_name).iter().map(|r| (r.name.to_string(), r.ref_name.to_string())).collect();
+            // Real pictures only on request, because they come from the web.
+            for address in candidates.iter().filter_map(|(_, name)| crate::pictures::address(Game::Poe2, name)) {
+                if std::env::var_os("SNAPSHOT_PICTURES").is_some() {
+                    crate::pictures::put(address, crate::pictures::load(address).unwrap());
+                }
+            }
+            let view = View { item: Some(item), filters: None, candidates, ..loaded(Search::Idle) };
+            let mut overlay = Overlay::new(Shared::new(view.into()), mpsc::channel().0);
+            crate::snapshot::save("ring", &mut |ui| overlay.ui(ui), [575, 350], 1.25);
+        }
         let mut overlay = load(Game::Poe2, "data/poe2/ko", "poe2/currency-gnawed-rib.txt");
+        overlay.view.lock().unwrap().search = Search::Done { total: 0, page: String::new(), listings: vec![] };
+        {
+            let mut view = overlay.view.lock().unwrap();
+            let coin = view.prices.coin.as_mut().unwrap();
+            (coin.divine, coin.exalted, coin.chaos, coin.traded) = (0.00085, 0.315, 0.014, Some(15.3));
+            (view.search, view.pay) = (Search::Offers { offers: vec![], hidden: quotes::LeftOut { count: 99, nearest: Some(1170.0) } }, Some("divine"));
+        }
+        crate::snapshot::save("doubtful", &mut |ui| overlay.ui(ui), [575, 450], 1.25);
         overlay.view.lock().unwrap().search = Search::Done { total: 0, page: String::new(), listings: vec![] };
         crate::snapshot::save("nothing", &mut |ui| overlay.ui(ui), [575, 400], 1.25);
         let widest = Market { status: Status::Any, listed: Some("2months"), currency: Some("exalted_divine") };
