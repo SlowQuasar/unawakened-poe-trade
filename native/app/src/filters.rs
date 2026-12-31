@@ -13,6 +13,8 @@ const EXACT_RANGE: f64 = 2.0;
 pub struct StatRow {
     pub line: StatLine,
     pub enabled: bool,
+    /// Whether a crafted, desecrated or fractured modifier may also be an ordinary one. None: there is no choice.
+    pub any_kind: Option<bool>,
     /// As the text shows them: "14% 감소" is edited as 14 although the roll is -14.
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -28,6 +30,15 @@ impl StatRow {
     /// The roll as shown, if there is one.
     pub fn value(&self) -> Option<f64> {
         self.line.roll.map(|roll| if self.line.negated { -roll.value } else { roll.value })
+    }
+
+    /// The PoE2 site finds every kind under the id of the ordinary modifier.
+    fn trade_ids(&self) -> Vec<String> {
+        let ids = self.line.trade_ids.iter();
+        match self.any_kind {
+            Some(true) => ids.map(|id| id.split_once('.').map_or(id.clone(), |(_, stat)| format!("explicit.{stat}"))).collect(),
+            _ => ids.cloned().collect(),
+        }
     }
 
     /// Lines the trade site does not know cannot be searched.
@@ -589,6 +600,7 @@ fn resistance_rows(item: &ParsedItem, lines: &[StatLine], tick: bool, range: f64
             negated: false,
         },
         enabled: tick && enabled,
+        any_kind: None,
         min: Some(round(value * (1.0 - range / 100.0), false, false)),
         max: None,
     };
@@ -633,9 +645,9 @@ impl Filters {
         if poe1 {
             flags = poe1::flags(item, &lines, base_exact, gear || kind == Kind::Map, english);
             own = poe1::properties(item, &lines, base_exact, kind == Kind::Map, range);
-            if gear {
-                totals.extend(poe1::totals(&lines, unique, tick, range));
-            }
+        }
+        if gear {
+            totals.extend(poe1::totals(item.game, &lines, unique, tick, range));
         }
         // The chosen modifiers are the whole value of an unrevealed item.
         let veiled = lines.iter().any(|line| line.kind == StatKind::Veiled);
@@ -648,7 +660,14 @@ impl Filters {
                     Game::Poe2 => poe2_stat(item, kind, &line),
                 };
                 let (min, max) = flip(line.negated, limits(item, kind, &line, range));
-                StatRow { line, enabled, min, max }
+                // A fractured one is worth more to those who craft.
+                let any_kind = match line.kind {
+                    StatKind::Crafted | StatKind::Desecrated => Some(true),
+                    StatKind::Fractured => Some(false),
+                    _ => None,
+                };
+                let any_kind = any_kind.filter(|_| !poe1 && !line.trade_ids.is_empty());
+                StatRow { line, enabled, any_kind, min, max }
             })
             .collect();
         if unique {
@@ -836,7 +855,7 @@ impl Filters {
                 .filter(|row| row.enabled && row.searchable())
                 .map(|row| {
                     let (min, max) = flip(row.line.negated, (row.min, row.max));
-                    StatFilter { trade_ids: row.line.trade_ids.clone(), min, max, inverted: row.line.inverted }
+                    StatFilter { trade_ids: row.trade_ids(), min, max, inverted: row.line.inverted }
                 })
                 .chain(stats)
                 .collect(),
@@ -1121,6 +1140,23 @@ pub mod tests {
     }
 
     #[test]
+    fn a_crafted_modifier_may_be_any_kind_in_poe2() {
+        let kinds = [(StatKind::Desecrated, "desecrated"), (StatKind::Crafted, "crafted"), (StatKind::Fractured, "fractured")];
+        let lines = kinds.map(|(kind, id)| StatLine { kind, trade_ids: vec![format!("{id}.stat_1")], ..line(5.0, None, Better::Higher) });
+        let sent = |filters: &mut Filters| -> Vec<String> {
+            filters.stats.iter_mut().for_each(|row| row.enabled = true);
+            filters.query().stats.into_iter().map(|stat| stat.trade_ids[0].clone()).collect()
+        };
+        let mut filters = Filters::new(&sample(Game::Poe2, Rarity::Rare, "장갑"), lines.to_vec());
+        assert_eq!(sent(&mut filters), ["explicit.stat_1", "explicit.stat_1", "fractured.stat_1"]);
+        filters.stats.iter_mut().for_each(|row| row.any_kind = row.any_kind.map(|any| !any));
+        assert_eq!(sent(&mut filters), ["desecrated.stat_1", "crafted.stat_1", "explicit.stat_1"]);
+        // The PoE1 site was not checked, so it stays as it was.
+        let mut filters = Filters::new(&sample(Game::Poe1, Rarity::Rare, "장갑"), lines.to_vec());
+        assert_eq!(sent(&mut filters), ["desecrated.stat_1", "crafted.stat_1", "fractured.stat_1"]);
+    }
+
+    #[test]
     fn totals_price_rare_equipment() {
         let ticked = |filters: &Filters| -> Vec<Property> {
             filters.properties.iter().filter(|row| row.enabled).map(|row| row.property).collect()
@@ -1173,6 +1209,16 @@ pub mod tests {
             ]
         );
         assert_eq!(filters.totals[2].line.text, "모든 저항 합계 +71%");
+        // The site counts two life for a point of strength.
+        let lines2 = vec![
+            resistance("explicit.stat_3299347043", 100.0),
+            resistance("desecrated.stat_4080418644", 20.0),
+            resistance("explicit.stat_2250533757", 30.0),
+            resistance("explicit.stat_328541901", 10.0),
+        ];
+        let filters = Filters::new(&boots, lines2);
+        let totals: Vec<_> = filters.totals.iter().map(|row| (&*row.line.text, row.enabled, row.min)).collect();
+        assert_eq!(totals, [("생명력 최대치 합계 +140", true, Some(126.0)), ("이동 속도 합계 30% 증가", true, Some(27.0))]);
         boots.rarity = Some(Rarity::Unique);
         assert!(Filters::new(&boots, lines[..1].to_vec()).totals.is_empty());
         assert!(Filters::new(&boots, lines).totals.iter().all(|row| !row.enabled));

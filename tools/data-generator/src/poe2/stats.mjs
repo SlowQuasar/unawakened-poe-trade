@@ -56,6 +56,42 @@ export function splitChoices(row, choices) {
   return row.resolve ? [{ resolve: { ...row.resolve, test }, stats }] : stats;
 }
 
+// Rules of the baseline that listings on the trade site contradict, by the first modifier of the row.
+const CORRECTED = {
+  // Only shields and bucklers have a block chance of their own, gloves (The Celestial Brace) do not.
+  'local_block_chance_+%': { strat: 'select', test: ['SHIELD', null] },
+  // Not only tower shields: Arvil's Wheel is a targe.
+  'recover_%_maximum_mana_on_kill': { strat: 'select', test: ['SHIELD', null] },
+  // Unique weapons (Quecholli) have the one that was meant for everything else.
+  base_all_attributes: { strat: 'trivial-merge' },
+  // Dusk Vigil is a staff with the modifier of wands.
+  'foci_mod_all_spell_damage_+%_final': { strat: 'trivial-merge' }
+};
+
+// Texts that relics have in the game and the baseline lacks.
+const TEXTS = {
+  ko: { stat_1890519597: [{ string: '몬스터가 주는 피해 #% 증가' }, { string: '몬스터가 주는 피해 #% 감소', negate: true }] }
+};
+
+export function correctRules(rows) {
+  const left = new Set(Object.keys(CORRECTED));
+  for (const row of rows) {
+    const id = row.resolve && row.stats[0].id;
+    if (left.delete(id)) row.resolve = structuredClone(CORRECTED[id]);
+    // The Korean game says the same for all skills and for storm skills (Byrnabas).
+    if (id === 'base_limit_+') {
+      for (const stat of row.stats) {
+        for (const { string } of [...stat.matchers]) {
+          const read = plain(string);
+          if (!stat.matchers.some(m => m.string === read)) stat.matchers.push({ string: read });
+        }
+      }
+    }
+  }
+  if (left.size) throw new Error(`No rule to correct: ${[...left].join(', ')}`);
+  return rows;
+}
+
 // Monster effectiveness: the site counts it upwards in both wordings.
 const FIXED_BY_HAND = new Set(['stat_2065500219']);
 
@@ -114,7 +150,7 @@ export function buildStats({ baseline, trade, english, descriptions, mapNumbers,
   const report = { addedIds: [], removedIds: [], newStats: [], newTexts: [], skippedTexts: [] };
   const known = new Set(trade.map(e => e.id));
   const choices = trade.filter(e => e.id.includes('|'));
-  let rows = structuredClone(baseline).flatMap(row => splitChoices(row, choices));
+  let rows = correctRules(structuredClone(baseline)).flatMap(row => splitChoices(row, choices));
 
   const byNumber = new Map();
   for (const stat of flat(rows)) {
@@ -150,6 +186,11 @@ export function buildStats({ baseline, trade, english, descriptions, mapNumbers,
     addId(added.get(key), entry.id);
   }
   rows.push(...added.values());
+
+  for (const [number, matchers] of Object.entries(TEXTS[language] ?? {})) {
+    if (!byNumber.has(number)) throw new Error(`No modifier for the text of ${number}`);
+    byNumber.get(number).matchers.push(...matchers);
+  }
 
   // The game reworded or added texts since the baseline. Never take a text another modifier already has.
   const taken = new Set(flat(rows).flatMap(strings));

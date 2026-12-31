@@ -1,6 +1,6 @@
 //! Conditions that only PoE1 items have. No I/O and no UI here.
 
-use core_types::{Better, Roll, StatKind, StatLine};
+use core_types::{Better, Game, Roll, StatKind, StatLine};
 use item::{AreaValue, ParsedItem, Rarity};
 
 use crate::filters::{Flag, Property, PropertyRow, Sends, StatRow, round};
@@ -140,9 +140,18 @@ pub fn properties(item: &ParsedItem, lines: &[StatLine], exact: bool, map: bool,
     rows
 }
 
-/// Sums over modifiers that do the same. Resistances have their own.
-pub fn totals(lines: &[StatLine], unique: bool, tick: bool, range: f64) -> Vec<StatRow> {
+/// Sums over modifiers that do the same, for both games. Resistances have their own.
+pub fn totals(game: Game, lines: &[StatLine], unique: bool, tick: bool, range: f64) -> Vec<StatRow> {
     const LIFE: &str = "pseudo_total_life";
+    const SPEED: &str = "pseudo_increased_movement_speed";
+    // The PoE2 site has few of these. The energy shield of its armour is a property.
+    const POE2: [&str; 7] = [
+        LIFE, SPEED, "pseudo_total_mana", "pseudo_total_energy_shield",
+        "pseudo_total_strength", "pseudo_total_dexterity", "pseudo_total_intelligence",
+    ];
+    let poe2 = game == Game::Poe2;
+    // Life for a point of strength and mana for one of intelligence.
+    let each = if poe2 { 2.0 } else { 0.5 };
     const ALL: &str = "1379411836";
     const STR: [&str; 5] = [ALL, "4080418644", "1535626285", "2543977012", "538848803"];
     const DEX: [&str; 4] = [ALL, "3261801346", "538848803", "2300185227"];
@@ -150,14 +159,14 @@ pub fn totals(lines: &[StatLine], unique: bool, tick: bool, range: f64) -> Vec<S
     // Id, text, the modifier it needs, and others with half or full weight.
     type Rule = (&'static str, &'static str, &'static [&'static str], &'static [&'static str], f64);
     let rules: [Rule; 17] = [
-        (LIFE, t("생명력 최대치 합계 +#", "Total maximum life +#"), &["3299347043"], &STR, 0.5),
-        ("pseudo_total_mana", t("마나 최대치 합계 +#", "Total maximum mana +#"), &["1050105434"], &INT, 0.5),
+        (LIFE, t("생명력 최대치 합계 +#", "Total maximum life +#"), &["3299347043"], &STR, each),
+        ("pseudo_total_mana", t("마나 최대치 합계 +#", "Total maximum mana +#"), &["1050105434"], &INT, each),
         ("pseudo_total_energy_shield", t("에너지 보호막 최대치 합계 +#", "Total maximum energy shield +#"), &["3489782002"], &[], 1.0),
         ("pseudo_increased_energy_shield", t("에너지 보호막 최대치 합계 #% 증가", "Total #% increased maximum energy shield"), &["2482852589"], &[], 1.0),
         ("pseudo_total_strength", t("힘 합계 +#", "Total strength +#"), &STR, &[], 1.0),
         ("pseudo_total_dexterity", t("민첩 합계 +#", "Total dexterity +#"), &DEX, &[], 1.0),
         ("pseudo_total_intelligence", t("지능 합계 +#", "Total intelligence +#"), &INT, &[], 1.0),
-        ("pseudo_increased_movement_speed", t("이동 속도 합계 #% 증가", "Total #% increased movement speed"), &["2250533757"], &[], 1.0),
+        (SPEED, t("이동 속도 합계 #% 증가", "Total #% increased movement speed"), &["2250533757"], &[], 1.0),
         ("pseudo_total_attack_speed", t("공격 속도 합계 +#%", "Total attack speed +#%"), &["681332047"], &[], 1.0),
         ("pseudo_total_cast_speed", t("시전 속도 합계 +#%", "Total cast speed +#%"), &["2891184298"], &[], 1.0),
         ("pseudo_increased_physical_damage", t("물리 피해 합계 #% 증가", "Total #% increased physical damage"), &["1310194496"], &[], 1.0),
@@ -170,6 +179,11 @@ pub fn totals(lines: &[StatLine], unique: bool, tick: bool, range: f64) -> Vec<S
     ];
     let mut rows = Vec::new();
     for (id, text, needed, others, weight) in rules {
+        if poe2 && !POE2.contains(&id) {
+            continue;
+        }
+        // They decide the price of most rare items.
+        let main = id == LIFE || poe2 && id == SPEED;
         let (mut value, mut sources, mut found) = (0.0, 0, false);
         for line in lines {
             let Some(roll) = line.roll else { continue };
@@ -180,8 +194,8 @@ pub fn totals(lines: &[StatLine], unique: bool, tick: bool, range: f64) -> Vec<S
                 (value, sources) = (value + roll.value * weight, sources + 1);
             }
         }
-        // One line alone says it already, but life decides the price of most rare items.
-        if !found || value <= 0.0 || sources < 2 && (unique || id != LIFE) {
+        // Otherwise one line alone says it already.
+        if !found || value <= 0.0 || sources < 2 && (unique || !main) {
             continue;
         }
         let value = round(value, false, false);
@@ -197,7 +211,8 @@ pub fn totals(lines: &[StatLine], unique: bool, tick: bool, range: f64) -> Vec<S
                 inverted: false,
                 negated: false,
             },
-            enabled: tick && id == LIFE,
+            enabled: tick && main,
+            any_kind: None,
             min: Some(round(value * (1.0 - range / 100.0), false, false)),
             max: None,
         });

@@ -136,6 +136,7 @@ fn category(item: &ParsedItem, expected: &str) -> bool {
         match expected {
             "ARMOUR" => return id.starts_with("armour.") && id != "armour.quiver",
             "WEAPON" => return id.starts_with("weapon."),
+            "SHIELD" => return id == "armour.buckler" || id == "armour.targe" || id.ends_with("shield"),
             "HEIST_EQUIPMENT" => return id.starts_with("heistequipment."),
             _ => {}
         }
@@ -145,6 +146,8 @@ fn category(item: &ParsedItem, expected: &str) -> bool {
         "Overseer Tablet" => item.ref_name == expected,
         "ARMOUR" => matches!(name, "Body Armour" | "Gloves" | "Boots" | "Helmet"
             | "Shield" | "Focus" | "Buckler" | "Tower Shields" | "Targes" | "Crest Shields"
+            | "대형 방패" | "타지" | "문장 방패"),
+        "SHIELD" => matches!(name, "Shield" | "Buckler" | "Tower Shields" | "Targes" | "Crest Shields"
             | "대형 방패" | "타지" | "문장 방패"),
         "WEAPON" => matches!(name, "Staff" | "Wand" | "Sceptre" | "Two Hand Mace"
             | "Claws" | "Daggers" | "Rune Daggers" | "Bows" | "Crossbows" | "Warstaves"
@@ -195,10 +198,15 @@ fn resolve(row: &Value, item: &ParsedItem, key: &str, pattern: &str, roll: Optio
                     _ => test[i].as_str().is_some_and(|s| category(item, s)),
                 };
                 let has_exact = candidates.iter().any(exact);
-                selected.push(candidates.into_iter().find(|&i| {
-                    (if has_exact { exact(&i) } else { test[i].is_null() })
-                        && (strategy != "filter" || matcher(i).is_some())
-                })?);
+                if strategy == "with-ref" && !has_exact {
+                    // An item the rule does not know: search for either.
+                    selected = eligible;
+                } else {
+                    selected.push(candidates.into_iter().find(|&i| {
+                        (if has_exact { exact(&i) } else { test[i].is_null() })
+                            && (strategy != "filter" || matcher(i).is_some())
+                    })?);
+                }
             }
             "trivial-merge" => selected.extend(eligible.into_iter().filter(|&i| matcher(i).is_some())),
             "flag-merge" => {
@@ -322,8 +330,49 @@ fn sum(a: Roll, b: Roll) -> Roll {
     }
 }
 
+/// Adds a line of the same stat, also in the text: "+44 to maximum Life" and "+185 to maximum Life".
+/// `ours`, `theirs`: which numbers of the texts were rolled.
+fn add_up(line: &mut StatLine, ours: &mut Vec<usize>, hit: &Matched, text: String, theirs: Vec<usize>) {
+    let (Some(a), Some(b)) = (line.roll, hit.roll) else {
+        line.roll = line.roll.or(hit.roll);
+        return;
+    };
+    let total = sum(a, b);
+    line.roll = Some(total);
+    let (first, second) = (tokenize(&line.text), tokenize(&text));
+    if ours.len() == 2 && *ours == theirs {
+        for &at in ours.iter().rev() {
+            let value = first.numbers[at].1.value + second.numbers[at].1.value;
+            replace_number(&mut line.text, first.numbers[at].0.clone(), value);
+        }
+        return;
+    }
+    // "10% reduced" and "30% increased" make "20% increased".
+    let other = a.value * total.value < 0.;
+    let (base, at) = if other { (second, &theirs) } else { (first, &*ours) };
+    if let [at] = at[..] {
+        line.text = base.text;
+        replace_number(&mut line.text, base.numbers[at].0.clone(), total.value);
+        if other {
+            line.negated = hit.negated;
+            *ours = theirs;
+        }
+    }
+}
+
+/// Keeps the way the text writes the sign.
+fn replace_number(text: &mut String, span: std::ops::Range<usize>, value: f64) {
+    let value = (value * 100.).round() / 100.;
+    let new = match text.as_bytes()[span.start] {
+        b'+' | b'-' => format!("{value:+}"),
+        _ => value.abs().to_string(),
+    };
+    text.replace_range(span, &new);
+}
+
 impl Translation {
-    fn find(&self, mut lookup: impl FnMut(&str, Option<Roll>) -> Option<Matched>) -> Option<Matched> {
+    /// Also says which numbers make the roll.
+    fn find(&self, mut lookup: impl FnMut(&str, Option<Roll>) -> Option<Matched>) -> Option<(Matched, Vec<usize>)> {
         // Some numbers are literal parts of the stat. Try fixed text, then one
         // variable, then pairs (added damage uses their average).
         let mut attempt = |pattern: &str, roll| {
@@ -336,17 +385,17 @@ impl Translation {
             })
         };
         if let Some(hit) = attempt(&self.text, None) {
-            return Some(hit);
+            return Some((hit, vec![]));
         }
-        for (span, r) in self.numbers.iter().rev() {
+        for (at, (span, r)) in self.numbers.iter().enumerate().rev() {
             let mut pattern = self.text.clone();
             pattern.replace_range(span.clone(), "#");
             if let Some(hit) = attempt(&pattern, Some(*r)) {
-                return Some(hit);
+                return Some((hit, vec![at]));
             }
         }
         for (i, (right, b)) in self.numbers.iter().enumerate() {
-            for (left, a) in &self.numbers[..i] {
+            for (j, (left, a)) in self.numbers[..i].iter().enumerate() {
                 let mut pattern = self.text.clone();
                 pattern.replace_range(right.clone(), "#");
                 pattern.replace_range(left.clone(), "#");
@@ -356,8 +405,39 @@ impl Translation {
                     range: total.range.map(|(l,h)| (l/2., h/2.)),
                 };
                 if let Some(hit) = attempt(&pattern, Some(avg)) {
-                    return Some(hit);
+                    return Some((hit, vec![j, i]));
                 }
+            }
+        }
+        // Some data keeps the sign: "Skills have +# to Limit", "-# seconds to ...".
+        let unsigned = |span: &std::ops::Range<usize>| {
+            let signed = self.text[span.clone()].starts_with(['+', '-']);
+            span.start + usize::from(signed)..span.end
+        };
+        for (at, (span, r)) in self.numbers.iter().enumerate().rev() {
+            let digits = unsigned(span);
+            if digits == *span {
+                continue;
+            }
+            let roll = if r.value < 0. {
+                Roll { value: -r.value, range: r.range.map(|(lo, hi)| (-hi, -lo)) }
+            } else {
+                *r
+            };
+            let mut pattern = self.text.clone();
+            pattern.replace_range(digits, "#");
+            if let Some(hit) = attempt(&pattern, Some(roll)) {
+                return Some((hit, vec![at]));
+            }
+        }
+        // With more numbers there is no single value to compare, but it can still be searched for.
+        for keep_sign in [false, true] {
+            let mut pattern = self.text.clone();
+            for (span, _) in self.numbers.iter().rev() {
+                pattern.replace_range(if keep_sign { unsigned(span) } else { span.clone() }, "#");
+            }
+            if self.numbers.len() > 1 && let Some(hit) = attempt(&pattern, None) {
+                return Some((hit, vec![]));
             }
         }
         None
@@ -388,15 +468,27 @@ fn tier(header: &str) -> Option<u32> {
 pub fn match_stats(item: &ParsedItem, data: &StatData) -> Vec<StatLine> {
     let mut reader = data.text.open().ok();
     let mut result: Vec<StatLine> = Vec::new();
+    let mut rolled: Vec<Vec<usize>> = Vec::new();
     for modifier in &item.modifiers {
         let (kind, key) = kind(modifier.kind);
+        // The game shows the modifiers of relics like any others, the trade site lists them apart.
+        let relic = key == "explicit" && category(item, "Sanctum Relic");
         let tier = modifier.header.as_deref().and_then(tier);
         let affix = modifier.affix();
         let mut lines = modifier.lines.as_slice();
         while !lines.is_empty() {
             for n in (1..=lines.len().min(data.max_lines)).rev() {
-                let parsed = tokenize(&lines[..n].join("\n"));
-                let hit = parsed.find(|s, r| data.lookup(reader.as_mut()?, item, key, s, r));
+                let mut text = lines[..n].join("\n");
+                // Broken markup in a translation of the game: "Block막아낼] 시".
+                if item.game == Game::Poe2 && !text.contains('[') {
+                    text = text.replace(']', "");
+                }
+                let parsed = tokenize(&text);
+                let hit = parsed.find(|s, r| {
+                    let reader = reader.as_mut()?;
+                    let apart = if relic { data.lookup(reader, item, "sanctum", s, r) } else { None };
+                    apart.or_else(|| data.lookup(reader, item, key, s, r))
+                });
                 if hit.is_none() && n > 1 {
                     continue;
                 }
@@ -405,7 +497,8 @@ pub fn match_stats(item: &ParsedItem, data: &StatData) -> Vec<StatLine> {
                     lines = &lines[n..];
                     break;
                 }
-                let hit = hit.unwrap_or_else(|| Matched {
+                let shown = parsed.text.replace("(...)", "").replace("()", "");
+                let (hit, numbers) = hit.unwrap_or_else(|| (Matched {
                     ids: Vec::new(),
                     roll: match parsed.numbers.as_slice() {
                         [(_, r)] => Some(*r),
@@ -414,14 +507,12 @@ pub fn match_stats(item: &ParsedItem, data: &StatData) -> Vec<StatLine> {
                     better: Better::Neither,
                     inverted: false,
                     negated: false,
-                });
+                }, vec![]));
                 if !hit.ids.is_empty()
-                    && let Some(prev) = result.iter_mut().find(|l| l.kind == kind && l.trade_ids == hit.ids)
+                    && let Some(at) = result.iter().position(|l| l.kind == kind && l.trade_ids == hit.ids)
                 {
-                    prev.roll = match (prev.roll, hit.roll) {
-                        (Some(a), Some(b)) => Some(sum(a,b)),
-                        (a,b) => a.or(b),
-                    };
+                    let prev = &mut result[at];
+                    add_up(prev, &mut rolled[at], &hit, shown, numbers);
                     if prev.tier != tier {
                         prev.tier = None;
                     }
@@ -429,8 +520,9 @@ pub fn match_stats(item: &ParsedItem, data: &StatData) -> Vec<StatLine> {
                         prev.affix = prev.affix.and(affix).map(|_| Affix::Both);
                     }
                 } else {
+                    rolled.push(numbers);
                     result.push(StatLine {
-                        text: parsed.text.replace("(...)", "").replace("()", ""),
+                        text: shown,
                         kind, affix, tier, trade_ids: hit.ids, roll: hit.roll,
                         better: hit.better, inverted: hit.inverted, negated: hit.negated,
                     });

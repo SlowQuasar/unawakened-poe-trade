@@ -524,6 +524,7 @@ mod tests {
             ("blight", Game::Poe1, "data/poe1/ko", "3.30-rare-blighted-map.txt"),
             ("mace", Game::Poe1, "data/poe1/ko", "3.30-rare-twohand-mace-unidentified-corrupted.txt"),
             ("currency", Game::Poe2, "data/poe2/ko", "poe2/currency-gnawed-rib.txt"),
+            ("kinds", Game::Poe2, "data/poe2/ko", "poe2/rare-body-kinds.txt"),
         ] {
             let mut overlay = load(game, data, file);
             if name == "gloves" {
@@ -531,8 +532,23 @@ mod tests {
                 (overlay.revision, overlay.update) = (1, Some("2026.12.5".into()));
             }
             // Tall enough for every group.
-            let height = if name == "amulet" { 1300 } else { 850 };
+            let height = if matches!(name, "amulet" | "kinds") { 1300 } else { 850 };
             crate::snapshot::save(name, &mut |ui| overlay.ui(ui), [575, height], 1.25);
+            // What each click on the labels of the kinds does.
+            for (step, any) in [(1, [true, false, true]), (2, [false, true, false])] {
+                if name != "kinds" {
+                    break;
+                }
+                let mut kinds = vec![];
+                for row in overlay.view.lock().unwrap().filters.as_mut().unwrap().stats.iter_mut().filter(|row| row.any_kind.is_some()) {
+                    conditions::press_kind(row);
+                    assert!(row.enabled);
+                    kinds.extend(row.any_kind);
+                }
+                assert_eq!(kinds, any);
+                overlay.styled = false;
+                crate::snapshot::save(&format!("kinds-{step}"), &mut |ui| overlay.ui(ui), [575, height], 1.25);
+            }
         }
         {
             let folder = root.join("data/poe2/ko");

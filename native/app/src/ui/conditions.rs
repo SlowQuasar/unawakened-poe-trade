@@ -328,7 +328,7 @@ impl Group {
 
     fn style(self) -> (&'static str, Color32) {
         match self {
-            Self::Total => (t("합계", "Totals"), TEXT),
+            Self::Total => (t("유사 (합계)", "Pseudo (totals)"), TEXT),
             Self::Pseudo => (t("유사 속성", "Pseudo"), TEXT),
             Self::Enchant => (t("인챈트", "Enchant"), Color32::from_rgb(195, 218, 254)),
             Self::Rune => (t("룬", "Rune"), Color32::from_rgb(129, 230, 217)),
@@ -365,51 +365,110 @@ fn special(kind: StatKind) -> Option<(&'static str, Color32, Color32)> {
     })
 }
 
+/// The label of a kind that can be left open: any, or only this one.
+fn choice(kind: StatKind) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
+        StatKind::Fractured => (t("분열 무관", "fractured or not"), t("분열만", "fractured only")),
+        StatKind::Crafted => (t("제작 무관", "crafted or not"), t("제작만", "crafted only")),
+        StatKind::Desecrated => (t("훼손 무관", "desecrated or not"), t("훼손만", "desecrated only")),
+        _ => return None,
+    })
+}
+
 /// The labels between a modifier and its numbers.
 struct Labels {
-    special: Option<(Arc<Galley>, Color32)>,
+    /// Its text, the width kept for it, color, and whether it is filled.
+    special: Option<(Arc<Galley>, f32, Color32, bool)>,
+    /// The special label is a button. What it does.
+    hint: Option<&'static str>,
     tier: Option<Arc<Galley>>,
 }
 
 impl Labels {
-    fn new(ui: &Ui, line: &StatLine) -> Self {
+    fn new(ui: &Ui, row: &StatRow) -> Self {
+        let line = &row.line;
         let layout = |text: String, color| ui.painter().layout_no_wrap(text, FontId::proportional(12.0), color);
         Self {
-            special: special(line.kind).map(|(text, fill, color)| (layout(text.into(), color), fill)),
+            special: special(line.kind).map(|(text, fill, color)| match row.any_kind.zip(choice(line.kind)) {
+                Some((is_any, (any, only))) => {
+                    let (any, only) = (layout(any.into(), TEXT), layout(only.into(), color));
+                    // Switching must not move or resize anything.
+                    let width = any.size().x.max(only.size().x);
+                    (if is_any { any } else { only }, width, fill, !is_any)
+                }
+                None => {
+                    let text = layout(text.into(), color);
+                    let width = text.size().x;
+                    (text, width, fill, true)
+                }
+            }),
+            hint: row.any_kind.map(|any| match any {
+                true if !row.enabled => t("같은 옵션이면 종류와 상관없이 찾습니다. 누르면 이 조건을 켭니다.", "Finds this modifier of any kind. Click to use this condition."),
+                false if !row.enabled => t("이 종류로 붙은 옵션만 찾습니다. 누르면 이 조건을 켭니다.", "Finds only this kind. Click to use this condition."),
+                true => t("같은 옵션이면 종류와 상관없이 찾습니다. 누르면 이 종류만 찾습니다.", "Finds this modifier of any kind. Click to find only this kind."),
+                false => t("이 종류로 붙은 옵션만 찾습니다. 누르면 종류와 상관없이 찾습니다.", "Finds only this kind. Click to find the modifier of any kind."),
+            }),
             tier: line.tier.map(|tier| layout(format!("T{tier}"), if tier == 1 { WARNING } else { MUTED })),
         }
     }
 
     fn none() -> Self {
-        Self { special: None, tier: None }
+        Self { special: None, hint: None, tier: None }
     }
 
     fn width(&self) -> f32 {
-        let special = self.special.as_ref().map_or(0.0, |(text, _)| text.size().x + 14.0);
+        let special = self.special.as_ref().map_or(0.0, |(_, width, ..)| width + 14.0);
         special + self.tier.as_ref().map_or(0.0, |text| text.size().x + 6.0)
     }
 
-    fn show(self, ui: &mut Ui) {
+    /// Whether the special label was clicked.
+    fn show(self, ui: &mut Ui, id: Id) -> bool {
+        let mut clicked = false;
         let (rect, _) = ui.allocate_exact_size(vec2(self.width(), 24.0), Sense::hover());
         let mut x = rect.left();
         let at = |x: f32, text: &Galley| pos2(x, rect.center().y - text.size().y / 2.0);
-        if let Some((text, fill)) = self.special {
-            let size = text.size() + vec2(8.0, 2.0);
-            ui.painter().rect_filled(Rect::from_min_size(at(x, &text) - vec2(0.0, 1.0), size), CornerRadius::same(3), fill);
+        if let Some((text, width, color, filled)) = self.special {
+            let size = vec2(width + 8.0, text.size().y + 2.0);
+            let place = Rect::from_min_size(at(x, &text) - vec2(0.0, 1.0), size);
+            let hovered = self.hint.is_some_and(|hint| {
+                let area = Rect::from_x_y_ranges(place.x_range(), rect.y_range());
+                let button = ui.interact(area, id, Sense::click()).on_hover_text(hint);
+                clicked = button.clicked();
+                button.hovered()
+            });
+            if filled {
+                ui.painter().rect_filled(place, CornerRadius::same(3), color);
+            }
+            if !filled || hovered {
+                let edge = if hovered { CHOSEN } else { color };
+                ui.painter().rect_stroke(place, CornerRadius::same(3), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+            }
             x += size.x + 6.0;
-            ui.painter().galley(at(x - size.x - 2.0, &text), text, TEXT);
+            ui.painter().galley(at(place.center().x - text.size().x / 2.0, &text), text, TEXT);
         }
         if let Some(text) = self.tier {
             ui.painter().galley(at(x, &text), text, TEXT);
         }
+        clicked
     }
+}
+
+/// A click on the label of a modifier's kind: the first one ticks the condition, as the label
+/// means nothing without it. Later ones switch between any kind and only this one.
+pub(super) fn press_kind(row: &mut StatRow) {
+    if !std::mem::replace(&mut row.enabled, true) {
+        return;
+    }
+    row.any_kind = row.any_kind.map(|any| !any);
 }
 
 fn stat_row(ui: &mut Ui, fields: &mut Fields, id: Id, row: &mut StatRow) {
     let searchable = row.searchable();
+    let labels = Labels::new(ui, row);
     let numbers = row.value().filter(|_| searchable).map(|value| (&mut row.min, &mut row.max, value));
-    let labels = Labels::new(ui, &row.line);
-    filter_row(ui, fields, id, row.line.text.clone(), &mut row.enabled, searchable, numbers, labels);
+    if filter_row(ui, fields, id, row.line.text.clone(), &mut row.enabled, searchable, numbers, labels) {
+        press_kind(row);
+    }
 }
 
 pub(super) fn filter_rows(ui: &mut Ui, item: &ParsedItem, filters: &mut Filters, fields: &mut Fields) {
@@ -433,6 +492,7 @@ pub(super) fn filter_rows(ui: &mut Ui, item: &ParsedItem, filters: &mut Filters,
     }
 }
 
+/// Whether the label of its kind was clicked.
 #[allow(clippy::too_many_arguments)]
 fn filter_row(
     ui: &mut Ui,
@@ -443,7 +503,8 @@ fn filter_row(
     searchable: bool,
     numbers: Option<(&mut Option<f64>, &mut Option<f64>, f64)>,
     labels: Labels,
-) {
+) -> bool {
+    let mut clicked = false;
     ui.add_space(3.0);
     // The numbers stand beside the first line of the text.
     ui.horizontal_top(|ui| {
@@ -455,7 +516,7 @@ fn filter_row(
             check(ui, enabled, searchable, label);
         });
         if labels_width > 0.0 {
-            labels.show(ui);
+            clicked = labels.show(ui, id.with("kind"));
         }
         if let Some((min, max, value)) = numbers {
             if !*enabled {
@@ -470,6 +531,7 @@ fn filter_row(
         }
     });
     ui.add_space(3.0);
+    clicked
 }
 
 #[cfg(test)]

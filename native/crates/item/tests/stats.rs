@@ -239,6 +239,44 @@ fn poe2_choices() {
     assert_eq!(ids("반지", "황금 반지", "{ 접미어 속성 부여 }\n호신부 슬롯 +1개").0, ["explicit.stat_554899692"]);
 }
 
+/// A stat that comes twice is one line, and its text says the sum as well.
+#[test]
+fn adds_up_the_text_of_equal_modifiers() {
+    let read = |dir: &str, game, raw: &str| {
+        let data = GameData::load(Path::new(dir)).unwrap();
+        let stats = StatData::load(Path::new(dir)).unwrap();
+        match_stats(&parse(raw, game, &data).unwrap(), &stats)
+    };
+    let armour = read(POE2, Poe2, "아이템 종류: 갑옷
+아이템 희귀도: 희귀
+엔트로피 상인
+혼란의 의복
+--------
+아이템 레벨: 81
+--------
+{ 접두어 속성 부여 \"교황의\" (등급: 1) — 생명력, 에너지 보호막 }
+에너지 보호막 40(39-42)% 증가
+생명력 최대치 +44(42-49)
+{ 접두어 속성 부여 \"정력적인\" (등급: 3) — 생명력 }
+생명력 최대치 +185(180-199)");
+    let life = &armour[1];
+    assert_eq!((armour.len(), &*life.text, life.roll.unwrap().value), (2, "생명력 최대치 +229", 229.));
+
+    let ring = |lines: &str| {
+        let raw = format!("Item Class: Rings\nRarity: Rare\nTest\nGold Ring\n--------\nItem Level: 80\n--------\n{lines}");
+        let lines = read("../../data/poe1/en", Poe1, &raw);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        (lines[0].text.clone(), lines[0].roll.unwrap().value, lines[0].negated)
+    };
+    let sum = |a: &str, b: &str| ring(&format!("{{ Prefix Modifier }}\n{a}\n{{ Suffix Modifier }}\n{b}"));
+    assert_eq!(sum("Adds 5 to 5 Physical Damage", "Adds 1 to 3 Physical Damage"), ("Adds 6 to 8 Physical Damage".into(), 7., false));
+    assert_eq!(sum("10% increased Rarity of Items found", "12% increased Rarity of Items found"), ("22% increased Rarity of Items found".into(), 22., false));
+    assert_eq!(sum("10% reduced Rarity of Items found", "30% increased Rarity of Items found"), ("20% increased Rarity of Items found".into(), 20., false));
+    assert_eq!(sum("30% increased Rarity of Items found", "10% reduced Rarity of Items found"), ("20% increased Rarity of Items found".into(), 20., false));
+    assert_eq!(sum("10% reduced Rarity of Items found", "5% reduced Rarity of Items found"), ("15% reduced Rarity of Items found".into(), -15., true));
+    assert_eq!(sum("Regenerate 1.5 Life per second", "Regenerate 2.1 Life per second").0, "Regenerate 3.6 Life per second");
+}
+
 #[test]
 fn headers_say_prefix_suffix_or_unique() {
     let affix = |header: &str| {
@@ -254,5 +292,52 @@ fn headers_say_prefix_suffix_or_unique() {
         ("{ Implicit Modifier — Unique }", None),
     ] {
         assert_eq!(affix(header), expected, "{header}");
+    }
+}
+
+/// Checked against listings on the trade site.
+#[test]
+fn chooses_between_modifiers_of_the_same_text() {
+    let data = GameData::load(Path::new(POE2)).unwrap();
+    let stats = StatData::load(Path::new(POE2)).unwrap();
+    let ids = |class: &str, name: &str, base: &str, line: &str| {
+        let text = format!("아이템 종류: {class}\n아이템 희귀도: 고유\n{name}\n{base}\n--------\n아이템 레벨: 80\n--------\n{{ 고유 속성 부여 }}\n{line}");
+        let item = parse(&text, Poe2, &data).unwrap();
+        assert!(item.category.is_some(), "{base}");
+        let lines = match_stats(&item, &stats);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        lines[0].trade_ids.iter().map(|id| id.strip_prefix("explicit.stat_").unwrap().parse().unwrap()).collect::<Vec<u32>>()
+    };
+    let gloves = |line| ids("장갑", "천공의 죔쇠", "파괴자 미트", line);
+    assert_eq!(gloves("막기 확률 10(10-15)% 증가"), [4147897060]);
+    assert_eq!(gloves("방어도 180(140-200)% 증가"), [1062208444]);
+    assert_eq!(gloves("공격 시 물리 피해 12(12-16)~25(24-30) 추가"), [3032590688]);
+    assert_eq!(gloves("방패를 올린 동안 명중을 Block막아낼] 시 방어 상승 획득"), [331546874]);
+    assert_eq!(ids("버클러", "둥켈할트", "가죽 버클러", "막기 확률 24% 증가"), [2481353198]);
+    assert_eq!(ids("방패", "아르빌의 바퀴", "견목 타지", "막기 확률 24% 증가"), [2481353198]);
+    assert_eq!(ids("방패", "아르빌의 바퀴", "견목 타지", "처치 시 마나의 1% 상실"), [1030153674]);
+    // Found by comparing all uniques of poe.ninja and 490 listings with what we read.
+    assert_eq!(ids("허리띠", "비르나바스", "넓은 허리띠", "스킬의 제한 +1"), [2942704390, 4290456298]);
+    assert!(ids("지팡이", "황혼의 불침번", "잿빛 지팡이", "주문 피해 55% 증폭").contains(&586295982));
+    assert!(ids("갑옷", "순흑체", "밀랍재질 재킷", "접근해 있는 적들이 실명됨").contains(&2080373320));
+    assert_eq!(ids("장갑", "페이스브레이커", "다부진 미트", "물리 피해 5~9 보유, 보스의 부서진 얼굴 하나당 1~2"), [1955786041]);
+    assert_eq!(ids("허리띠", "공성분쇄기", "화려한 허리띠", "벙커 파괴자 시전 시 소환수 부활 타이머 -2초"), [153446468]);
+    assert!(ids("양손 철퇴", "퀘촐리", "허물어지는 대형 망치", "모든 능력치 +11").contains(&1379411836));
+}
+
+#[test]
+fn reads_the_modifiers_of_relics() {
+    for (game, folder, base, line, id, value) in [
+        (Poe2, POE2, "단지 유물", "시련 시작 시 신성한 물 30 획득", "sanctum.stat_2393318075", 30.),
+        (Poe2, POE2, "인장 유물", "몬스터가 주는 피해 6(6-8)% 감소", "sanctum.stat_1890519597", -6.),
+        (Poe1, DATA, "책 유물", "스컬지의 전령이 금지된 책 2개를 추가로 떨어뜨림", "sanctum.stat_3878191575", 2.),
+        (Poe1, DATA, "책 유물", "성역 시작 시 영감 20 획득", "sanctum.stat_3102760194", 20.),
+    ] {
+        let data = GameData::load(Path::new(folder)).unwrap();
+        let stats = StatData::load(Path::new(folder)).unwrap();
+        let text = format!("아이템 종류: 유물\n아이템 희귀도: 희귀\n이름\n{base}\n--------\n아이템 레벨: 80\n--------\n{{ 접두어 속성 부여 \"이름\" (등급: 1) }}\n{line}");
+        let lines = match_stats(&parse(&text, game, &data).unwrap(), &stats);
+        assert_eq!(lines.len(), 1);
+        assert_eq!((lines[0].trade_ids[0].as_str(), lines[0].roll.map(|roll| roll.value)), (id, Some(value)));
     }
 }
