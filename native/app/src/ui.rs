@@ -571,6 +571,11 @@ mod tests {
             let mut overlay = Overlay::new(Shared::new(view.into()), mpsc::channel().0);
             crate::snapshot::save("ring", &mut |ui| overlay.ui(ui), [575, 350], 1.25);
         }
+        let mut overlay = load(Game::Poe2, "data/poe2/ko", "poe2/normal-helmet-exceptional.txt");
+        crate::snapshot::save("crown", &mut |ui| overlay.ui(ui), [575, 400], 1.25);
+        let mut overlay = load(Game::Poe2, "data/poe2/ko", "poe2/rare-gloves-armour.txt");
+        overlay.view.lock().unwrap().filters.as_mut().unwrap().switch_base();
+        crate::snapshot::save("base", &mut |ui| overlay.ui(ui), [575, 400], 1.25);
         // The site thinks that three orbs of chance are cheaper than 70 exalted orbs.
         let mut overlay = load(Game::Poe2, "data/poe2/ko", "poe2/normal-tablet.txt");
         let tablets = [(3.0, "chance", 81), (3.0, "chance", 80), (3.0, "chance", 79), (70.0, "exalted", 80), (4.0, "chaos", 80), (12.5, "chance", 82)];

@@ -176,11 +176,24 @@ pub(super) fn chips(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
         for (index, row) in filters.properties.iter_mut().enumerate().filter(|(_, row)| row.property.is_basic()) {
             chip(ui, fields, Id::unique(("property", index)), row);
         }
+        let switch = |ui: &mut Ui, label: &str, on: bool| {
+            let (edge, color) = if on { (MUTED, TEXT) } else { (BAR, MUTED) };
+            let button = egui::Button::new(RichText::new(label).color(color)).fill(BAR).stroke(Stroke::new(1.0, edge));
+            ui.add(button.min_size(vec2(0.0, 24.0)))
+        };
+        if let Some(on) = filters.base {
+            let hint = match filters.normal() {
+                true => t("일반 등급 매물끼리만 비교합니다", "Compares only normal items"),
+                false => t("옵션은 빼고 베이스의 값만 찾습니다", "Leaves the modifiers out and prices the base"),
+            };
+            if switch(ui, t("베이스", "Base"), on).on_hover_text(hint).clicked() {
+                filters.switch_base();
+                // The fields belong to other conditions now.
+                fields.editing = None;
+            }
+        }
         for flag in filters.flags.iter_mut().filter(|flag| !flag.hidden) {
-            let (edge, color) = if flag.enabled { (MUTED, TEXT) } else { (BAR, MUTED) };
-            let text = RichText::new(&flag.label).color(color);
-            let button = egui::Button::new(text).fill(BAR).stroke(Stroke::new(1.0, edge));
-            if ui.add(button.min_size(vec2(0.0, 24.0))).clicked() {
+            if switch(ui, &flag.label, flag.enabled).clicked() {
                 flag.enabled = !flag.enabled;
             }
         }

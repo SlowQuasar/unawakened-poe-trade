@@ -67,6 +67,7 @@ pub enum Property {
     Block,
     Links,
     WhiteSockets,
+    RuneSockets,
     AreaLevel,
     UnidentifiedTier,
     /// The trade site's name of a heist job.
@@ -98,6 +99,7 @@ impl Property {
             Self::Block => t("막기 확률", "Block chance"),
             Self::Links => t("연결", "Links"),
             Self::WhiteSockets => t("흰 홈", "White sockets"),
+            Self::RuneSockets => t("홈", "Sockets"),
             Self::AreaLevel => t("지역 레벨", "Area level"),
             Self::UnidentifiedTier => t("미확인 등급", "Unidentified tier"),
             Self::Job(job) => match job {
@@ -305,6 +307,10 @@ pub struct Filters {
     pub flags: Vec<Flag>,
     /// Rare and magic equipment has no useful price until a stat is picked.
     needs_stat: bool,
+    /// Whether the item is searched as something to craft on. `None` where that is no choice.
+    pub base: Option<bool>,
+    /// The conditions of a magic or rare item for the opposite of `base`.
+    other: Option<Box<Filters>>,
     /// Sums over several modifiers.
     pub totals: Vec<StatRow>,
     pub stats: Vec<StatRow>,
@@ -377,6 +383,7 @@ fn equipment(kind: Kind) -> bool {
 }
 
 /// Compared as a base or a simple item instead of by its rolled stats.
+/// Magic and rare items can be too, which is up to the user.
 fn exact(item: &ParsedItem, kind: Kind) -> bool {
     item.rarity != Some(Rarity::Unique)
         && (item.unidentified || item.rarity == Some(Rarity::Normal) || matches!(kind, Kind::Flask | Kind::Special))
@@ -399,7 +406,7 @@ pub fn round(value: f64, fractional: bool, up: bool) -> f64 {
     rounded / scale + 0.0
 }
 
-fn limits(item: &ParsedItem, kind: Kind, line: &StatLine, range: f64) -> (Option<f64>, Option<f64>) {
+fn limits(item: &ParsedItem, kind: Kind, exact: bool, line: &StatLine, range: f64) -> (Option<f64>, Option<f64>) {
     let Some(roll) = line.roll else { return (None, None) };
     let (low, high) = roll.range.unwrap_or((roll.value, roll.value));
     let unique = item.rarity == Some(Rarity::Unique);
@@ -417,7 +424,7 @@ fn limits(item: &ParsedItem, kind: Kind, line: &StatLine, range: f64) -> (Option
         0.0
     } else if magic && (item.corrupted || item.mirrored) || (unique || magic && kind == Kind::Jewel) && perfect {
         0.0
-    } else if exact(item, kind) {
+    } else if exact {
         EXACT_RANGE.min(range)
     } else {
         range
@@ -457,7 +464,7 @@ fn top_tier(item: &ParsedItem, line: &StatLine) -> bool {
         && line.tier.is_some_and(|tier| tier <= 2)
 }
 
-fn poe1_stat(item: &ParsedItem, kind: Kind, line: &StatLine) -> bool {
+fn poe1_stat(item: &ParsedItem, kind: Kind, exact: bool, line: &StatLine) -> bool {
     if let Some(chosen) = poe1::chosen(item, line) {
         return chosen;
     }
@@ -471,7 +478,7 @@ fn poe1_stat(item: &ParsedItem, kind: Kind, line: &StatLine) -> bool {
         },
         Kind::Viscera => line.kind == StatKind::Implicit,
         Kind::Special => true,
-        _ if kind == Kind::Map || exact(item, kind) => match line.kind {
+        _ if kind == Kind::Map || exact => match line.kind {
             StatKind::Explicit => kind != Kind::Map && top_tier(item, line),
             StatKind::Implicit | StatKind::Enchant | StatKind::Fractured => true,
             _ => false,
@@ -480,19 +487,19 @@ fn poe1_stat(item: &ParsedItem, kind: Kind, line: &StatLine) -> bool {
     }
 }
 
-fn poe2_stat(item: &ParsedItem, kind: Kind, line: &StatLine) -> bool {
+fn poe2_stat(item: &ParsedItem, kind: Kind, exact: bool, line: &StatLine) -> bool {
     match kind {
         Kind::Special => true,
         Kind::Map => false,
-        _ if exact(item, kind) => top_tier(item, line) || chosen(kind, line),
+        _ if exact => line.kind == StatKind::Fractured || top_tier(item, line) || chosen(kind, line),
         _ => chosen(kind, line),
     }
 }
 
-fn poe1_property(item: &ParsedItem, kind: Kind, property: Property, value: u32) -> Option<(u32, bool)> {
+fn poe1_property(item: &ParsedItem, kind: Kind, exact: bool, property: Property, value: u32) -> Option<(u32, bool)> {
     match property {
-        Property::ItemLevel => item_level(item, kind, value, 86),
-        Property::Quality => quality(item, kind, value),
+        Property::ItemLevel => item_level(item, kind, exact, value, 86),
+        Property::Quality => quality(item, kind, exact, value),
         Property::GemLevel => {
             Some((value, value >= item.details.max_gem_level.unwrap_or(20)))
         }
@@ -501,33 +508,74 @@ fn poe1_property(item: &ParsedItem, kind: Kind, property: Property, value: u32) 
     }
 }
 
-fn poe2_property(item: &ParsedItem, kind: Kind, property: Property, value: u32) -> Option<(u32, bool)> {
+fn poe2_property(item: &ParsedItem, kind: Kind, exact: bool, property: Property, value: u32) -> Option<(u32, bool)> {
     match property {
         // Nothing above 82 changes the modifiers an item can get.
-        Property::ItemLevel => item_level(item, kind, value, 82),
-        Property::Quality => quality(item, kind, value),
+        Property::ItemLevel => item_level(item, kind, exact, value, 82),
+        Property::Quality => quality(item, kind, exact, value),
+        Property::RuneSockets => (exact && value > 0).then_some((value, value > usual_sockets(item)?)),
         Property::GemLevel => Some((value, value >= 20)),
         Property::MapTier => Some((value, true)),
         _ => None,
     }
 }
 
-fn item_level(item: &ParsedItem, kind: Kind, value: u32, cap: u32) -> Option<(u32, bool)> {
+/// The most rune sockets that crafting gives an item. More of them make a base exceptional.
+fn usual_sockets(item: &ParsedItem) -> Option<u32> {
+    let category = item.trade_category()?;
+    Some(match category {
+        "armour.chest" | "weapon.twoaxe" | "weapon.twomace" | "weapon.twosword" | "weapon.crossbow" | "weapon.bow"
+        | "weapon.warstaff" | "weapon.staff" | "weapon.talisman" | "weapon.trap" => 2,
+        _ if category.starts_with("armour.") || category.starts_with("weapon.") => 1,
+        _ => return None,
+    })
+}
+
+/// Whether someone who crafts may want a magic or rare item for its base alone.
+fn has_base_value(item: &ParsedItem, kind: Kind, lines: &[StatLine]) -> bool {
+    let magic = item.rarity == Some(Rarity::Magic);
+    if !(magic || item.rarity == Some(Rarity::Rare)) || item.unidentified || item.corrupted || item.mirrored {
+        return false;
+    }
+    let (gear, magic_jewel) = (matches!(kind, Kind::Gear | Kind::Jewellery), magic && kind == Kind::Jewel);
+    if item.game == Game::Poe2 {
+        return gear || magic_jewel;
+    }
+    let (has, details) = (|kind| lines.iter().any(|line| line.kind == kind), &item.details);
+    // Bases are sold with a quality above 20, and dropped ones can have less.
+    let finished = has(StatKind::Crafted) || item.quality == Some(20) && details.memory_strands.is_none();
+    let special = details.synthesised || has(StatKind::Fractured) || !details.influences.is_empty();
+    let cluster = item.trade_category() == Some("jewel.cluster");
+    !finished && (gear && (special || item.item_level >= Some(82)) || kind == Kind::Jewel && special || cluster || magic_jewel)
+}
+
+/// Whether a modifier of a magic or rare item stays when only its base counts.
+fn belongs_to_base(item: &ParsedItem, line: &StatLine, fractured: bool) -> bool {
+    match line.kind {
+        StatKind::Fractured | StatKind::Enchant | StatKind::Imbued => true,
+        StatKind::Implicit => item.details.influences.is_empty() && !fractured,
+        StatKind::Explicit => item.rarity == Some(Rarity::Magic) && item.trade_category() != Some("jewel.cluster"),
+        _ => false,
+    }
+}
+
+fn item_level(item: &ParsedItem, kind: Kind, exact: bool, value: u32, cap: u32) -> Option<(u32, bool)> {
     match kind {
         _ if item.rarity == Some(Rarity::Unique) => None,
         // Incubators, uncut gems and the like are priced by level.
         Kind::Plain => Some((value, true)),
-        Kind::Gear | Kind::Jewellery => Some((value.min(cap), exact(item, kind))),
+        Kind::Gear | Kind::Jewellery => Some((value.min(cap), exact)),
         Kind::Flask => Some((value.min(cap), false)),
         _ => None,
     }
 }
 
-fn quality(item: &ParsedItem, kind: Kind, value: u32) -> Option<(u32, bool)> {
+fn quality(item: &ParsedItem, kind: Kind, exact: bool, value: u32) -> Option<(u32, bool)> {
     match kind {
         Kind::Gem => Some((value, value >= if item.trade_disc.is_some() { 20 } else { 16 })),
         Kind::Flask => (value >= 20).then_some((value, value > 20)),
-        Kind::Gear => (value >= 20).then_some((value, false)),
+        // Players reach 20 themselves, so only more than that is worth something on a base.
+        Kind::Gear => (value >= 20).then_some((value, value > 20 && exact)),
         _ => None,
     }
 }
@@ -630,17 +678,56 @@ impl Filters {
     /// `english`: the global site knows items only by their English names.
     fn with(item: &ParsedItem, lines: Vec<StatLine>, range: f64, english: bool) -> Self {
         let kind = kind(item);
+        if has_base_value(item, kind, &lines) {
+            let base = Self::build(item, lines.clone(), range, english, true);
+            let mut filters = Self::build(item, lines, range, english, false);
+            (filters.base, filters.other) = (Some(false), Some(Box::new(Self { base: Some(true), ..base })));
+            return filters;
+        }
+        let mut filters = Self::build(item, lines, range, english, false);
+        // PoE2 has nothing that makes a magic or rare item normal again.
+        let normal = item.game == Game::Poe2 && item.rarity == Some(Rarity::Normal);
+        filters.base = (normal && matches!(kind, Kind::Gear | Kind::Jewellery)).then_some(true);
+        filters
+    }
+
+    /// A normal item, which is nothing but a base.
+    pub fn normal(&self) -> bool {
+        self.base.is_some() && self.other.is_none()
+    }
+
+    /// Searches for the base alone or for the whole item. What the user changed in one stays there.
+    pub fn switch_base(&mut self) {
+        match self.other.take() {
+            Some(mut other) => {
+                other.market = self.market;
+                std::mem::swap(self, &mut *other);
+                self.other = Some(other);
+            }
+            None => self.base = self.base.map(|base| !base),
+        }
+    }
+
+    /// `bare`: only the base of a magic or rare item counts.
+    fn build(item: &ParsedItem, mut lines: Vec<StatLine>, range: f64, english: bool, bare: bool) -> Self {
+        let kind = kind(item);
+        let exact = bare || exact(item, kind);
+        if bare {
+            let fractured = lines.iter().any(|line| line.kind == StatKind::Fractured);
+            lines.retain(|line| belongs_to_base(item, line, fractured));
+        }
         let unique = item.rarity == Some(Rarity::Unique);
         let craftable = equipment(kind) || matches!(kind, Kind::Map | Kind::Heist);
-        let needs_stat = equipment(kind) && matches!(item.rarity, Some(Rarity::Magic | Rarity::Rare));
+        let rolled = equipment(kind) && matches!(item.rarity, Some(Rarity::Magic | Rarity::Rare));
+        let needs_stat = rolled && !bare;
         let category_id = item.trade_category();
-        let category = category_id.filter(|_| needs_stat);
+        let category = category_id.filter(|_| rolled);
         // These are worth what their base is worth.
         let by_base = matches!(category, None | Some("jewel.cluster" | "graft"));
 
-        let tick = needs_stat && !exact(item, kind);
-        let mut totals = if equipment(kind) { resistance_rows(item, &lines, tick, range) } else { Vec::new() };
-        let base_exact = exact(item, kind) || by_base;
+        let tick = needs_stat && !exact;
+        let mut totals = if equipment(kind) && !bare { resistance_rows(item, &lines, tick, range) } else { Vec::new() };
+        let base_exact = exact || by_base;
         let poe1 = item.game == Game::Poe1;
         let gear = equipment(kind);
         let mut flags = Vec::new();
@@ -649,7 +736,7 @@ impl Filters {
             flags = poe1::flags(item, &lines, base_exact, gear || kind == Kind::Map, english);
             own = poe1::properties(item, &lines, base_exact, kind == Kind::Map, range);
         }
-        if gear {
+        if gear && !bare {
             totals.extend(poe1::totals(item.game, &lines, unique, tick, range));
         }
         // The chosen modifiers are the whole value of an unrevealed item.
@@ -659,10 +746,10 @@ impl Filters {
             .filter(|line| !poe1 || !poe1::worthless(item, line))
             .map(|line| {
                 let enabled = match item.game {
-                    Game::Poe1 => poe1_stat(item, kind, &line),
-                    Game::Poe2 => poe2_stat(item, kind, &line),
+                    Game::Poe1 => poe1_stat(item, kind, exact, &line),
+                    Game::Poe2 => poe2_stat(item, kind, exact, &line),
                 };
-                let (min, max) = flip(line.negated, limits(item, kind, &line, range));
+                let (min, max) = flip(line.negated, limits(item, kind, exact, &line, range));
                 // A fractured one is worth more to those who craft.
                 let any_kind = match line.kind {
                     StatKind::Crafted | StatKind::Desecrated => Some(true),
@@ -689,6 +776,7 @@ impl Filters {
         let properties = [
             (Property::ItemLevel, item.item_level),
             (Property::Quality, item.quality),
+            (Property::RuneSockets, Some(item.details.rune_sockets)),
             (Property::GemLevel, item.gem_level),
             (Property::MapTier, item.map_tier),
         ]
@@ -696,8 +784,8 @@ impl Filters {
         .filter_map(|(property, value)| {
             let value = value?;
             let (min, enabled) = match item.game {
-                Game::Poe1 => poe1_property(item, kind, property, value),
-                Game::Poe2 => poe2_property(item, kind, property, value),
+                Game::Poe1 => poe1_property(item, kind, exact, property, value),
+                Game::Poe2 => poe2_property(item, kind, exact, property, value),
             }?;
             let (min, max) = match property {
                 Property::MapTier => (min, Some(min)),
@@ -713,7 +801,7 @@ impl Filters {
             })
         })
         .chain(own)
-        .chain(if equipment(kind) { equipment_rows(item, tick, range) } else { Vec::new() })
+        .chain(if equipment(kind) && !bare { equipment_rows(item, tick, range) } else { Vec::new() })
         .collect();
 
         // An unidentified one has a name only after the user picked it.
@@ -764,6 +852,8 @@ impl Filters {
             },
             flags,
             needs_stat,
+            base: None,
+            other: None,
             totals,
             stats,
             properties,
@@ -801,7 +891,7 @@ impl Filters {
             mirrored: self.mirrored,
             identified: self.identified,
             category: self.category.clone().filter(|_| !self.base_enabled),
-            rarity: self.rarity,
+            rarity: if self.base == Some(true) && self.normal() { Some("normal") } else { self.rarity },
             ..Default::default()
         };
         let stat = |trade_ids, min, max| StatFilter { trade_ids, min, max, inverted: false };
@@ -812,6 +902,7 @@ impl Filters {
                 Property::ItemLevel => filters.item_level = range,
                 Property::Quality => filters.quality = range,
                 Property::GemLevel => filters.gem_level = range,
+                Property::RuneSockets => filters.equipment.push(EquipmentFilter { key: "rune_sockets", min: row.min, max: row.max }),
                 Property::MapTier => filters.map_tier = range,
                 Property::WhiteSockets => {
                     let white = serde_json::json!({ "w": row.min.map(|count| count.round() as i64) });
@@ -1045,6 +1136,11 @@ pub mod tests {
         base.game = Game::Poe2;
         assert_eq!(property(&Filters::new(&base, vec![]), Property::ItemLevel), (82.0, true));
 
+        for (rarity, quality, ticked) in [(Rarity::Normal, 20, false), (Rarity::Normal, 23, true), (Rarity::Rare, 23, false)] {
+            (base.rarity, base.quality) = (Some(rarity), Some(quality));
+            assert_eq!(property(&Filters::new(&base, vec![]), Property::Quality), (quality.into(), ticked));
+        }
+
         let mut flask = sample(Game::Poe1, Rarity::Magic, "플라스크");
         let tier = |tier| StatLine { tier: Some(tier), ..line(50.0, None, Better::Higher) };
         for game in [Game::Poe1, Game::Poe2] {
@@ -1052,6 +1148,74 @@ pub mod tests {
             let filters = Filters::new(&flask, vec![tier(2), tier(3)]);
             assert_eq!((enabled(&filters), filters.stats[0].min), (vec![true, false], Some(50.0)));
         }
+    }
+
+    fn base_item(rarity: Rarity, level: u32, quality: Option<u32>, sockets: u32) -> ParsedItem {
+        let mut item = ParsedItem { category: Some("Helmet"), item_level: Some(level), quality, ..sample(Game::Poe2, rarity, "투구") };
+        item.details.rune_sockets = sockets;
+        item
+    }
+
+    #[test]
+    fn normal_items_compare_with_normal_ones() {
+        let sockets = |query: &Query| query.filters.equipment.iter().find(|filter| filter.key == "rune_sockets").and_then(|filter| filter.min);
+        let mut filters = Filters::new(&base_item(Rarity::Normal, 80, Some(23), 2), vec![]);
+        assert!(filters.normal() && filters.auto_search());
+        let query = filters.query();
+        assert_eq!((query.filters.rarity, query.filters.quality.0, sockets(&query)), (Some("normal"), Some(23), Some(2.0)));
+        filters.switch_base();
+        let query = filters.query();
+        assert_eq!((query.filters.rarity, query.filters.quality.0, sockets(&query)), (Some("nonunique"), Some(23), Some(2.0)));
+        // Anyone can add the first socket of a helmet and the second one of a body armour.
+        let mut usual = base_item(Rarity::Normal, 80, None, 1);
+        assert_eq!(property(&Filters::new(&usual, vec![]), Property::RuneSockets), (1.0, false));
+        (usual.category, usual.details.rune_sockets) = (Some("Body Armour"), 2);
+        assert_eq!(property(&Filters::new(&usual, vec![]), Property::RuneSockets), (2.0, false));
+        usual.details.rune_sockets = 3;
+        assert_eq!(property(&Filters::new(&usual, vec![]), Property::RuneSockets), (3.0, true));
+        // PoE1 items can be made normal again.
+        usual.game = Game::Poe1;
+        let filters = Filters::new(&usual, vec![]);
+        assert_eq!((filters.base, filters.query().filters.rarity), (None, Some("nonunique")));
+    }
+
+    #[test]
+    fn rare_items_can_be_searched_as_a_base() {
+        let rare = base_item(Rarity::Rare, 82, Some(25), 2);
+        let fractured = StatLine { kind: StatKind::Fractured, ..line(40.0, None, Better::Higher) };
+        let lines = vec![fractured, line(90.0, None, Better::Higher)];
+        let mut filters = Filters::new(&rare, lines.clone());
+        assert_eq!((filters.base, filters.stats.len(), filters.auto_search()), (Some(false), 2, false));
+        filters.stats[1].enabled = true;
+        filters.market.widen();
+        filters.switch_base();
+        // The fractured modifier cannot be taken off.
+        assert_eq!((filters.base, enabled(&filters), filters.totals.len(), filters.normal()), (Some(true), vec![true], 0, false));
+        let query = filters.query();
+        assert!(query.base_type.is_some() && query.filters.category.is_none());
+        assert_eq!((query.filters.item_level.0, query.filters.quality.0, query.filters.rarity), (Some(82), Some(25), Some("nonunique")));
+        assert_eq!((query.filters.equipment.len(), query.status), (1, Status::Available));
+        filters.switch_base();
+        assert_eq!((filters.base, enabled(&filters)), (Some(false), vec![false, true]));
+
+        let new = || base_item(Rarity::Rare, 82, Some(25), 2);
+        for other in [
+            ParsedItem { corrupted: true, ..new() },
+            ParsedItem { mirrored: true, ..new() },
+            ParsedItem { unidentified: true, ..new() },
+        ] {
+            assert_eq!(Filters::new(&other, lines.clone()).base, None);
+        }
+        // The same choice as in the original program.
+        let mut old = ParsedItem { game: Game::Poe1, quality: None, ..rare };
+        let base = |item: &ParsedItem, lines: &[StatLine]| Filters::new(item, lines.to_vec()).base;
+        let plain = [line(90.0, None, Better::Higher)];
+        assert_eq!(base(&old, &plain), Some(false));
+        old.quality = Some(20);
+        assert_eq!(base(&old, &plain), None);
+        (old.quality, old.item_level) = (None, Some(70));
+        assert_eq!(base(&old, &plain), None);
+        assert_eq!(base(&old, &lines), Some(false));
     }
 
     #[test]

@@ -68,6 +68,8 @@ pub struct Details {
     /// Only 5 and 6 matter.
     pub links: Option<u32>,
     pub white_sockets: u32,
+    /// Sockets for runes, filled or not. PoE2 only.
+    pub rune_sockets: u32,
     pub influences: Vec<&'static str>,
     pub synthesised: bool,
     pub split: bool,

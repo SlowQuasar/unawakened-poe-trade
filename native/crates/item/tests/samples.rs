@@ -219,3 +219,37 @@ fn poe2() {
         assert!(p.modifiers.iter().all(|m| !m.lines.is_empty()));
     }
 }
+
+#[test]
+fn rune_sockets() {
+    let d = GameData::load(Path::new("../../data/poe2/ko")).unwrap();
+    let text = fs::read_to_string("../../samples/ko/poe2/normal-helmet-exceptional.txt").unwrap();
+    let item = parse(&text, Poe2, &d).unwrap();
+    assert_eq!((item.details.rune_sockets, item.quality, item.item_level), (2, Some(23), Some(80)));
+    // A gem has sockets for other gems.
+    let text = fs::read_to_string("../../samples/ko/poe2/gem-war-banner.txt").unwrap();
+    assert_eq!(parse(&text, Poe2, &d).unwrap().details.rune_sockets, 0);
+}
+
+/// The game puts a word before the base of a good item, which the trade site does not know.
+#[test]
+fn words_before_the_base() {
+    let load = |folder: &str| GameData::load(Path::new("../../data").join(folder).as_path()).unwrap();
+    let (ko, en, old) = (load("poe2/ko"), load("poe2/en"), load("poe1/ko"));
+    for (game, d, class, rarity, name, base, reference) in [
+        (Poe2, &ko, "투구", "일반", "특출난 신성한 왕관", "신성한 왕관", "Divine Crown"),
+        (Poe2, &ko, "투구", "일반", "상급 신성한 왕관", "신성한 왕관", "Divine Crown"),
+        (Poe2, &ko, "투구", "희귀", "특출난 룬벼림 신성한 왕관", "룬벼림 신성한 왕관", "Runeforged Divine Crown"),
+        (Poe2, &ko, "투구", "마법", "특출난 신성한 왕관", "신성한 왕관", "Divine Crown"),
+        (Poe2, &ko, "장화", "일반", "특출난 징 박힌 샌들", "징 박힌 샌들", "Studded Sandals"),
+        (Poe2, &en, "Helmets", "Normal", "Exceptional Divine Crown", "Divine Crown", "Divine Crown"),
+        // These words belong to the name.
+        (Poe2, &ko, "중첩 가능 화폐", "화폐", "특출난 베리시움", "특출난 베리시움", "Exceptional Verisium"),
+        (Poe1, &old, "중첩 가능 화폐", "화폐", "상급 섬뜩한 불씨", "상급 섬뜩한 불씨", "Greater Eldritch Ember"),
+        (Poe1, &old, "중첩 가능 화폐", "화폐", "특출난 섬뜩한 영액", "특출난 섬뜩한 영액", "Exceptional Eldritch Ichor"),
+    ] {
+        let (class_is, rarity_is) = if std::ptr::eq(d, &en) { ("Item Class", "Rarity") } else { ("아이템 종류", "아이템 희귀도") };
+        let item = parse(&format!("{class_is}: {class}\n{rarity_is}: {rarity}\n{name}\n--------\n"), game, d).unwrap();
+        assert_eq!((item.base_type.as_str(), item.ref_name.as_str()), (base, reference), "{name}");
+    }
+}

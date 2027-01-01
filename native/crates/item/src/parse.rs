@@ -186,11 +186,12 @@ pub fn parse(text: &str, game: Game, d: &GameData) -> Result<ParsedItem, ParseEr
         equipment: Equipment::default(),
         details: Details::default(),
     };
-    if let Some(b) = base
-        .strip_prefix("Superior ")
-        .or_else(|| base.strip_prefix("상급 "))
+    // The game puts one of these before the base for its quality or sockets. Some currency has them in its own name.
+    let praised = ["Superior ", "상급 ", "Exceptional ", "특출난 "].iter().find_map(|word| base.strip_prefix(word));
+    if let Some(plain) = praised
+        && !d.lookup(base).any(|r| &*r.namespace == "ITEM")
     {
-        item.base_type = b.into();
+        item.base_type = plain.into();
     }
     match game {
         Game::Poe1 => {
@@ -313,6 +314,8 @@ fn read_section(item: &mut ParsedItem, section: &[&str], heist: bool, d: &GameDa
                 .and_then(|(a, b)| Some((number(a)?, number(b)?)))
         } else if let Some(s) = val("MAP_TIER").or_else(|| val("WAYSTONE_TIER")) {
             item.map_tier = number(s)
+        } else if let Some(s) = val("SOCKETS").filter(|_| game == Game::Poe2) {
+            item.details.rune_sockets = s.matches('S').count() as u32;
         } else if rarity == Some(Rarity::Gem) && item.gem_level.is_none() {
             item.gem_level = val("GEM_LEVEL").and_then(number)
         } else if game != Game::Poe1 || !item.details.read(l, heist, d) {
