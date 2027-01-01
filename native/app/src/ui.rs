@@ -292,7 +292,7 @@ mod tests {
                 modifiers: Default::default(),
             };
             for events in [vec![], vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
-                frame(&ctx, events, |ui| check(ui, &mut on, usable, "생명력".into()));
+                frame(&ctx, events, |ui| check(ui, &mut on, usable, "생명력".into(), None));
             }
             assert_eq!(on, usable);
         }
@@ -524,6 +524,7 @@ mod tests {
             ("blight", Game::Poe1, "data/poe1/ko", "3.30-rare-blighted-map.txt"),
             ("mace", Game::Poe1, "data/poe1/ko", "3.30-rare-twohand-mace-unidentified-corrupted.txt"),
             ("currency", Game::Poe2, "data/poe2/ko", "poe2/currency-gnawed-rib.txt"),
+            ("belt", Game::Poe2, "data/poe2/ko", "poe2/rare-belt-strength.txt"),
             ("kinds", Game::Poe2, "data/poe2/ko", "poe2/rare-body-kinds.txt"),
         ] {
             let mut overlay = load(game, data, file);

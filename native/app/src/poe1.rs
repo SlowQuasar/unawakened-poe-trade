@@ -184,14 +184,14 @@ pub fn totals(game: Game, lines: &[StatLine], unique: bool, tick: bool, range: f
         }
         // They decide the price of most rare items.
         let main = id == LIFE || poe2 && id == SPEED;
-        let (mut value, mut sources, mut found) = (0.0, 0, false);
+        let (mut value, mut sources, mut found, mut other) = (0.0, 0, false, 0.0);
         for line in lines {
             let Some(roll) = line.roll else { continue };
             let is = |hashes: &[&str]| line.trade_ids.iter().any(|id| hashes.contains(&hash(id)));
             if is(needed) {
                 (value, sources, found) = (value + roll.value, sources + 1, true);
             } else if is(others) {
-                (value, sources) = (value + roll.value * weight, sources + 1);
+                (value, sources, other) = (value + roll.value * weight, sources + 1, other + roll.value * weight);
             }
         }
         // Otherwise one line alone says it already.
@@ -199,6 +199,13 @@ pub fn totals(game: Game, lines: &[StatLine], unique: bool, tick: bool, range: f
             continue;
         }
         let value = round(value, false, false);
+        // Nobody sees in the item that strength is life.
+        let from = match id {
+            LIFE => Some(t("힘으로 #", "# from strength")),
+            "pseudo_total_mana" => Some(t("지능으로 #", "# from intelligence")),
+            _ => None,
+        };
+        let note = from.filter(|_| other != 0.0).map(|from| from.replace('#', &format!("{:+}", round(other, false, false))));
         rows.push(StatRow {
             line: StatLine {
                 text: text.replace('#', &value.to_string()),
@@ -213,6 +220,7 @@ pub fn totals(game: Game, lines: &[StatLine], unique: bool, tick: bool, range: f
             },
             enabled: tick && main,
             any_kind: None,
+            note,
             min: Some(round(value * (1.0 - range / 100.0), false, false)),
             max: None,
         });

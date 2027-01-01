@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use egui::{Align, Color32, CornerRadius, FontId, Frame, Galley, Id, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, Ui, Vec2, pos2, vec2};
+use egui::text::{LayoutJob, TextFormat};
 use core_types::{Affix, StatKind, StatLine};
 use item::{ParsedItem, Rarity};
 use crate::filters::{Filters, Property, PropertyRow, StatRow};
@@ -203,8 +204,8 @@ pub(super) fn chips(ui: &mut Ui, filters: &mut Filters, fields: &mut Fields) {
     });
 }
 
-/// A checkbox whose whole label can be clicked. Ticked rows stand out.
-pub(super) fn check(ui: &mut Ui, enabled: &mut bool, usable: bool, text: String) {
+/// A checkbox whose whole label can be clicked. Ticked rows stand out. The note follows the text, smaller.
+pub(super) fn check(ui: &mut Ui, enabled: &mut bool, usable: bool, text: String, note: Option<&str>) {
     const BOX: f32 = 15.0;
     const GAP: f32 = 8.0;
     let width = ui.available_width();
@@ -213,7 +214,12 @@ pub(super) fn check(ui: &mut Ui, enabled: &mut bool, usable: bool, text: String)
         (false, true) => MUTED,
         (false, false) => FAINT,
     };
-    let galley = ui.painter().layout(text, FontId::proportional(14.0), color, width - BOX - GAP);
+    let mut job = LayoutJob::simple(text, FontId::proportional(14.0), color, width - BOX - GAP);
+    if let Some(note) = note {
+        let format = TextFormat { font_id: FontId::proportional(12.0), color: MUTED, valign: Align::Center, ..Default::default() };
+        job.append(&format!("({note})"), 6.0, format);
+    }
+    let galley = ui.painter().layout_job(job);
     let size = vec2(width, galley.size().y.max(24.0));
     let sense = if usable { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(size, sense);
@@ -382,6 +388,8 @@ struct Labels {
     /// The special label is a button. What it does.
     hint: Option<&'static str>,
     tier: Option<Arc<Galley>>,
+    /// Stands behind the text instead.
+    note: Option<String>,
 }
 
 impl Labels {
@@ -409,11 +417,12 @@ impl Labels {
                 false => t("이 종류로 붙은 옵션만 찾습니다. 누르면 종류와 상관없이 찾습니다.", "Finds only this kind. Click to find the modifier of any kind."),
             }),
             tier: line.tier.map(|tier| layout(format!("T{tier}"), if tier == 1 { WARNING } else { MUTED })),
+            note: row.note.clone(),
         }
     }
 
     fn none() -> Self {
-        Self { special: None, hint: None, tier: None }
+        Self { special: None, hint: None, tier: None, note: None }
     }
 
     fn width(&self) -> f32 {
@@ -513,7 +522,7 @@ fn filter_row(
         let width = ui.available_width() - 2.0 * NUMBER_WIDTH - 1.0 - labels_width - gap;
         ui.allocate_ui_with_layout(vec2(width, 24.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
-            check(ui, enabled, searchable, label);
+            check(ui, enabled, searchable, label, labels.note.as_deref());
         });
         if labels_width > 0.0 {
             clicked = labels.show(ui, id.with("kind"));

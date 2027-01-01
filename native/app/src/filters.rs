@@ -15,6 +15,8 @@ pub struct StatRow {
     pub enabled: bool,
     /// Whether a crafted, desecrated or fractured modifier may also be an ordinary one. None: there is no choice.
     pub any_kind: Option<bool>,
+    /// What a total includes that its name does not say.
+    pub note: Option<String>,
     /// As the text shows them: "14% 감소" is edited as 14 although the roll is -14.
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -601,6 +603,7 @@ fn resistance_rows(item: &ParsedItem, lines: &[StatLine], tick: bool, range: f64
         },
         enabled: tick && enabled,
         any_kind: None,
+        note: None,
         min: Some(round(value * (1.0 - range / 100.0), false, false)),
         max: None,
     };
@@ -667,7 +670,7 @@ impl Filters {
                     _ => None,
                 };
                 let any_kind = any_kind.filter(|_| !poe1 && !line.trade_ids.is_empty());
-                StatRow { line, enabled, any_kind, min, max }
+                StatRow { line, enabled, any_kind, note: None, min, max }
             })
             .collect();
         if unique {
@@ -1219,6 +1222,10 @@ pub mod tests {
         let filters = Filters::new(&boots, lines2);
         let totals: Vec<_> = filters.totals.iter().map(|row| (&*row.line.text, row.enabled, row.min)).collect();
         assert_eq!(totals, [("생명력 최대치 합계 +140", true, Some(126.0)), ("이동 속도 합계 30% 증가", true, Some(27.0))]);
+        let notes: Vec<_> = filters.totals.iter().map(|row| row.note.as_deref()).collect();
+        assert_eq!(notes, [Some("힘으로 +40"), None]);
+        let only_life = Filters::new(&boots, vec![resistance("explicit.stat_3299347043", 100.0)]);
+        assert_eq!((only_life.totals.len(), &only_life.totals[0].note), (1, &None));
         boots.rarity = Some(Rarity::Unique);
         assert!(Filters::new(&boots, lines[..1].to_vec()).totals.is_empty());
         assert!(Filters::new(&boots, lines).totals.iter().all(|row| !row.enabled));
