@@ -255,6 +255,9 @@ pub struct Settings {
     /// Checks the price in a window that stays all the same.
     #[serde(deserialize_with = "usable_key")]
     pub pinned_key: Option<Hotkey>,
+    /// Shows the prices beside the rune combinations of an expedition in PoE2.
+    #[serde(deserialize_with = "usable_key")]
+    pub runes_key: Option<Hotkey>,
     pub searches: Vec<SearchList>,
     pub menu: Anchor,
     /// The menu also names what is on the screen already.
@@ -292,6 +295,7 @@ impl Settings {
             tool_keys: [None; TOOLS.len()],
             auto_close: false,
             pinned_key: None,
+            runes_key: Some(Hotkey { ctrl: false, shift: false, alt: true, key: 0x45 }),
             searches: Vec::new(),
             menu: Anchor { pos: Corner::Tl, x: 5.0, y: 5.0 },
             menu_all: false,
@@ -346,7 +350,9 @@ impl Settings {
         let mut used = vec![self.price_key, self.toggle_key];
         let commands = self.commands.iter_mut().map(|command| &mut command.key);
         let searches = self.searches.iter_mut().flat_map(|list| &mut list.entries).map(|search| &mut search.key);
-        for own in self.tool_keys.iter_mut().chain([&mut self.pinned_key]).chain(commands).chain(searches) {
+        // The one for expeditions came later than the others, so it gives way.
+        let others = self.tool_keys.iter_mut().chain([&mut self.pinned_key]).chain(commands).chain(searches);
+        for own in others.chain([&mut self.runes_key]) {
             match *own {
                 Some(key) if used.contains(&key) => *own = None,
                 Some(key) => used.push(key),
@@ -357,12 +363,12 @@ impl Settings {
     }
 
     /// Every hotkey in the order the platform numbers them: price, toggle, the tools, pinned,
-    /// the commands, then the searches.
+    /// expeditions, the commands, then the searches.
     pub fn hotkeys(&self) -> Vec<Option<Hotkey>> {
         let own = [Some(self.price_key), Some(self.toggle_key)];
         let commands = self.commands.iter().map(|command| command.key);
         let searches = self.searches.iter().flat_map(|list| &list.entries).map(|search| search.key);
-        own.into_iter().chain(self.tool_keys).chain([self.pinned_key]).chain(commands).chain(searches).collect()
+        own.into_iter().chain(self.tool_keys).chain([self.pinned_key, self.runes_key]).chain(commands).chain(searches).collect()
     }
 
     /// Like `hotkeys`, without the keys of the lists where they are turned off.
@@ -660,7 +666,9 @@ mod tests {
         let settings = Settings { searches, ..Settings::new() }.repaired();
         // F5 belongs to a command already.
         let keys: Vec<_> = settings.hotkeys().into_iter().map(|key| key.map_or(String::new(), |key| key.to_string())).collect();
-        assert_eq!(keys, ["Ctrl + D", "Shift + Space", "", "", "", "", "", "F5", "F9", "F3", "", "Alt + F"]);
+        assert_eq!(keys, ["Ctrl + D", "Shift + Space", "", "", "", "", "", "Alt + E", "F5", "F9", "F3", "", "Alt + F"]);
+        let taken = Settings { searches: vec![list(vec![search("a", "Alt + E")])], ..Settings::new() }.repaired();
+        assert_eq!((taken.runes_key, taken.searches[0].entries[0].key), (None, "Alt + E".parse().ok()));
         assert_eq!(settings.typed(1), Some(Typed::Chat(Command::new("/exit", "F9"))));
         assert_eq!(settings.typed(4), Some(Typed::Stash(search("c", "Alt + F"))));
         assert_eq!(settings.typed(5), None);

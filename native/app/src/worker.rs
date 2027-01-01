@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use core_types::Game;
 use egui::Context;
 use item::{GameData, ParsedItem, Rarity, StatData};
-use trade::{Client, CoinList, CoinPrice, Coins, Economy, Listing, Offer};
+use trade::{Client, CoinPrice, Economy, Listing, Offer};
 
+use crate::coins;
 use crate::filters::Filters;
 use crate::login;
 use crate::platform::{self, Event};
@@ -82,6 +83,13 @@ impl View {
         self.search = search;
     }
 
+    /// Private leagues have no prices on other sites, and their names are nobody else's business.
+    pub fn public_league(&self) -> Option<(Game, String)> {
+        let (game, league) = (self.game?, self.league.clone()?);
+        let private = league.contains("(PL") || settings::with(|settings| settings.private_league == league);
+        (!private).then_some((game, league))
+    }
+
     fn forget_prices(&mut self) {
         (self.wanted, self.prices, self.prediction, self.pay) = Default::default();
     }
@@ -107,25 +115,6 @@ type RateCache = Arc<Mutex<HashMap<(Game, String), (Instant, Option<Vec<(&'stati
 
 /// The price list of the league in use, when it was asked for, and what came back.
 type EconomyCache = Arc<Mutex<Option<(String, Instant, Option<Arc<Economy>>)>>>;
-
-/// The prices of PoE2 currency.
-#[derive(Default)]
-struct CoinCache {
-    /// None: not read from the disk yet.
-    coins: Option<Coins>,
-    /// When a request failed.
-    failed: Option<Instant>,
-    asking: bool,
-}
-
-/// Holds the last prices, so there is something to show at once and while the site is down.
-fn coin_file() -> Option<std::path::PathBuf> {
-    settings::folder().filter(|_| !cfg!(test)).map(|folder| folder.join("poe2-prices.json"))
-}
-
-fn unix_time() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_secs())
-}
 
 /// Currency, and everything else that is sold by the piece.
 fn is_coin(item: &ParsedItem) -> bool {
@@ -165,7 +154,7 @@ struct Worker {
     source: (bool, bool, String),
     rates: RateCache,
     economy: EconomyCache,
-    coins: Arc<Mutex<CoinCache>>,
+    coins: coins::Shared,
     data: Option<(Game, GameData, StatData)>,
     /// Exchange tags by item name, fetched when the first stackable item is checked.
     tags: Option<HashMap<Box<str>, Box<str>>>,
@@ -201,6 +190,7 @@ pub fn spawn(jobs: Receiver<Job>, view: Shared, ctx: Context) {
                 jobs,
                 pending: VecDeque::new(),
             };
+            crate::expedition::spawn(worker.view.clone(), worker.coins.clone());
             while let Some(job) = worker.next_job() {
                 match job {
                     Job::Platform(Event::GameChanged(game)) => worker.change_game(game),
@@ -639,12 +629,8 @@ impl Worker {
         }
     }
 
-    /// Private leagues have no prices on other sites, and their names are nobody else's business.
     fn public_league(&self) -> Option<(Game, String)> {
-        let view = self.view.lock().unwrap();
-        let (game, league) = (view.game?, view.league.clone()?);
-        let private = league.contains("(PL") || settings::with(|settings| settings.private_league == league);
-        (!private).then_some((game, league))
+        self.view.lock().unwrap().public_league()
     }
 
     /// Shows what poe.ninja knows about the item. Works like `refresh_rates`. For PoE2 it knows currency only.
@@ -708,64 +694,21 @@ impl Worker {
             return self.update(|view| view.prices = Prices::default());
         };
         let mut cache = self.coins.lock().unwrap();
-        if cache.coins.is_none() {
-            let read = |file| serde_json::from_slice(&std::fs::read(file).ok()?).ok();
-            cache.coins = coin_file().and_then(read);
-        }
-        if cache.coins.as_ref().is_none_or(|coins| coins.league() != league) {
-            (cache.coins, cache.failed) = (Some(Coins::new(&league)), None);
-        }
-        let known = cache.coins.as_ref().unwrap();
+        let known = cache.of(&league);
         let price = known.price(&name);
-        let mut kinds = known.outdated(&name, unix_time(), RATES_AGE.as_secs());
-        if cache.asking || cache.failed.is_some_and(|failed| failed.elapsed() < RATES_RETRY) {
-            kinds.clear();
-        }
-        cache.asking |= !kinds.is_empty();
-        drop(cache);
+        let kinds = known.outdated(&name, coins::unix_time(), RATES_AGE.as_secs());
+        // Before the newer price can arrive. Everyone who needs both locks takes the one of the prices first.
         self.update(|view| view.prices = Prices { coin: price, ..Default::default() });
-        if kinds.is_empty() {
-            return;
-        }
-        let (view, ctx, cache) = (self.view.clone(), self.ctx.clone(), self.coins.clone());
-        std::thread::spawn(move || {
-            for kind in kinds {
-                let list = CoinList::fetch(&league, kind, unix_time());
-                let mut cache = cache.lock().unwrap();
-                // The user may have changed the league meanwhile.
-                let Some(coins) = cache.coins.as_mut().filter(|coins| coins.league() == league) else { break };
-                match list {
-                    Ok(list) => coins.put(kind, list),
-                    Err(error) => {
-                        eprintln!("no currency prices for {kind}: {error:?}");
-                        cache.failed = Some(Instant::now());
-                        // One list that is gone must not hide the others.
-                        if matches!(error, trade::Error::Network(_)) {
-                            break;
-                        }
-                        continue;
-                    }
-                }
-                let mut view = view.lock().unwrap();
-                // Whatever is on the screen by now, which may be another item.
-                let shown = view.item.as_ref().filter(|item| is_coin(item)).and_then(|item| coins.price(&item.ref_name));
-                if shown.is_some() && view.league.as_deref() == Some(&league) {
-                    view.prices.coin = shown;
-                    ctx.request_repaint();
-                }
-                drop(view);
-                if coins.price(&name).is_some() {
-                    break;
-                }
+        let (view, ctx, of) = (self.view.clone(), self.ctx.clone(), league.clone());
+        coins::fetch(&self.coins, cache, league, kinds, move |coins| {
+            let mut view = view.lock().unwrap();
+            // Whatever is on the screen by now, which may be another item.
+            let shown = view.item.as_ref().filter(|item| is_coin(item)).and_then(|item| coins.price(&item.ref_name));
+            if shown.is_some() && view.league.as_deref() == Some(&of) {
+                view.prices.coin = shown;
+                ctx.request_repaint();
             }
-            let mut cache = cache.lock().unwrap();
-            cache.asking = false;
-            if let (Some(file), Some(coins)) = (coin_file(), &cache.coins)
-                && let Ok(text) = serde_json::to_string(coins)
-                && let Err(error) = std::fs::write(file, text)
-            {
-                eprintln!("cannot keep the currency prices: {error}");
-            }
+            coins.price(&name).is_some()
         });
     }
 
@@ -774,7 +717,7 @@ impl Worker {
         let start = Instant::now();
         loop {
             let known = || self.view.lock().unwrap().prices.coin.clone();
-            let asking = || self.coins.lock().unwrap().asking;
+            let asking = || self.coins.lock().unwrap().asking();
             if known().is_none() && !asking() {
                 // Another item may have been asked for until now.
                 self.refresh_coin();
@@ -892,7 +835,7 @@ impl Worker {
             return Some(Search::Login { page });
         }
         // An old price is no reason to leave something out.
-        let fair = coin.filter(|coin| unix_time().saturating_sub(coin.time) < 24 * 60 * 60);
+        let fair = coin.filter(|coin| coins::unix_time().saturating_sub(coin.time) < 24 * 60 * 60);
         for have in ways {
             let (league, tag) = (league.clone(), tag.to_owned());
             match self.ask(move |client| client.exchange(game, &league, &tag, &have))? {

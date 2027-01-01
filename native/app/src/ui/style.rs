@@ -60,6 +60,13 @@ impl Icons {
         Some((Rect::from_min_size((at / sheet).to_pos2(), egui::Vec2::splat(Self::SIZE as f32) / sheet), name))
     }
 
+    /// Draws it there, if there is such an icon.
+    pub(super) fn paint(&self, painter: &egui::Painter, place: Rect, currency: &str) {
+        if let Some((part, _)) = self.find(currency) {
+            painter.image(self.sheet.id(), place, part, Color32::WHITE);
+        }
+    }
+
     pub(super) fn name<'a>(&self, currency: &'a str) -> &'a str {
         match self.find(currency) {
             Some((_, name)) if t("ko", "en") == "ko" => name,

@@ -48,7 +48,7 @@ impl Page {
 }
 
 /// Where the commands start in `Settings::hotkeys`.
-const FIRST_COMMAND: usize = 3 + TOOLS.len();
+const FIRST_COMMAND: usize = 4 + TOOLS.len();
 
 #[derive(Clone, Copy, PartialEq)]
 enum Slot {
@@ -58,6 +58,8 @@ enum Slot {
     Tool(usize),
     /// The price in a window that does not close by itself.
     Pinned,
+    /// The prices beside rune combinations.
+    Runes,
     /// By position in the settings.
     Command(usize),
     /// By list and position in it.
@@ -73,7 +75,8 @@ impl Slot {
             Self::Price => 0,
             Self::Toggle => 1,
             Self::Tool(index) => index + 2,
-            Self::Pinned => FIRST_COMMAND - 1,
+            Self::Pinned => FIRST_COMMAND - 2,
+            Self::Runes => FIRST_COMMAND - 1,
             Self::Command(index) => index + FIRST_COMMAND,
             Self::Search(list, index) => {
                 let before: usize = settings.searches[..list].iter().map(|list| list.entries.len()).sum();
@@ -353,6 +356,7 @@ impl Screen {
                     row(ui, t("가격 확인 (자동 숨김 없이 열기)", "Price check (stays open)"), |ui| self.hotkey(ui, Slot::Pinned, 190.0));
                 }
                 row(ui, t("오버레이 열기/닫기", "Open or close the overlay"), |ui| self.hotkey(ui, Slot::Toggle, 190.0));
+                row(ui, t("룬형태 조합 시세 (PoE2 탐험)", "Prices of rune combinations (PoE2)"), |ui| self.hotkey(ui, Slot::Runes, 190.0));
                 ui.add_space(8.0);
                 ui.label(muted(t("커서 아래 아이템으로", "With the item under the cursor")));
                 for (index, tool) in TOOLS.into_iter().enumerate() {
@@ -723,6 +727,7 @@ impl Screen {
             (Slot::Toggle, Some(key)) => self.draft.toggle_key = key,
             (Slot::Tool(index), key) => self.draft.tool_keys[index] = key,
             (Slot::Pinned, key) => self.draft.pinned_key = key,
+            (Slot::Runes, key) => self.draft.runes_key = key,
             (Slot::Command(index), key) => self.draft.commands[index].key = key,
             (Slot::Search(list, index), key) => self.draft.searches[list].entries[index].key = key,
             (Slot::Made, key) => self.maker.set_key(key),

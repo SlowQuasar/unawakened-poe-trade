@@ -40,6 +40,15 @@ try {
   });
   const mapNumbers = new Set([...descriptions].filter(([, d]) => d.stats.some(id => mapStats.has(id))).map(([number]) => `stat_${number}`));
 
+  // What the runes of an expedition can be combined into, for reading the list on the screen.
+  const recipes = { en: await db.table('Expedition2Recipes'), ko: await db.table('Expedition2Recipes', 'ko') };
+  const combinations = new Set(recipes.en.map((recipe, i) => {
+    const name = lang => (tables[lang].BaseItemTypes[recipe.Reward]?.Name ?? recipes[lang][i].Description).replace(/\[[^\]|]*\|([^\]]*)\]/g, '$1');
+    return JSON.stringify({ en: name('en'), ko: name('ko'), slots: recipe.RuneCountRequired, count: recipe.RewardCount });
+  }));
+  await writeFile(`${root}native/data/poe2/combinations.ndjson`, [...combinations].join('\n') + '\n');
+  console.log('combinations', combinations.size);
+
   const trade = {}, bulk = {}, report = {};
   for (const lang of langs) {
     trade[lang] = await list(lang, 'items');

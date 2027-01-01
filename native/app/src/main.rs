@@ -3,7 +3,10 @@
 mod board;
 mod chat;
 mod clipboard;
+mod coins;
+mod combinations;
 mod data;
+mod expedition;
 mod filters;
 mod font;
 mod keys;

@@ -387,36 +387,36 @@ impl Surface {
     }
 
     fn present(&self, size: PhysicalSize<u32>) {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: size.width as i32,
-                // Negative: the first row is the top one.
-                biHeight: -(size.height as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
         unsafe {
             let dc = GetDC(Some(self.hwnd));
-            SetDIBitsToDevice(
-                dc,
-                0,
-                0,
-                size.width,
-                size.height,
-                0,
-                0,
-                0,
-                size.height,
-                self.pixels.as_ptr().cast(),
-                &info,
-                DIB_RGB_COLORS,
-            );
+            put_pixels(dc, &self.pixels, size.width as i32, size.height as i32);
             ReleaseDC(Some(self.hwnd), dc);
         }
+    }
+}
+
+/// Describes 0x00RRGGBB pixels, the top row first.
+pub fn picture_info(width: i32, height: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // Negative: the first row is the top one.
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// Draws them at the corner of `dc`.
+pub fn put_pixels(dc: HDC, pixels: &[u32], width: i32, height: i32) {
+    assert_eq!(pixels.len(), (width * height) as usize);
+    let (info, across, down) = (picture_info(width, height), width as u32, height as u32);
+    unsafe {
+        SetDIBitsToDevice(dc, 0, 0, across, down, 0, 0, 0, down, pixels.as_ptr().cast(), &info, DIB_RGB_COLORS);
     }
 }

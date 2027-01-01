@@ -4,6 +4,7 @@ mod conditions;
 mod header;
 mod results;
 pub mod style;
+pub mod tags;
 
 use std::time::Instant;
 use std::sync::mpsc::Sender;

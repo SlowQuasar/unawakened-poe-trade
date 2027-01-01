@@ -126,6 +126,12 @@ impl Coins {
         KINDS.into_iter().map(|(kind, _)| kind).filter(|kind| own.is_none_or(|own| own == kind) && old(kind)).collect()
     }
 
+    /// Which of these lists are missing or older than `age` seconds.
+    pub fn older(&self, kinds: &[&'static str], now: u64, age: u64) -> Vec<&'static str> {
+        let old = |kind: &&str| self.lists.get(*kind).is_none_or(|list| now.saturating_sub(list.time) >= age);
+        kinds.iter().copied().filter(old).collect()
+    }
+
     pub fn put(&mut self, kind: &str, list: List) {
         self.lists.insert(kind.into(), list);
     }
@@ -250,6 +256,8 @@ mod tests {
         assert!(coins.outdated("Omen of Bartering", 1059, 60).is_empty());
         assert_eq!(coins.outdated("Omen of Bartering", 1060, 60), ["Ritual"]);
         assert_eq!(coins.outdated("X", 1059, 60).len(), KINDS.len() - 1);
+        assert_eq!(coins.older(&["Runes", "Ritual"], 1059, 60), ["Runes"]);
+        assert_eq!(coins.older(&["Runes", "Ritual"], 1060, 60), ["Runes", "Ritual"]);
         assert!(List::read(br#"{"core":{"rates":{}},"lines":[]}"#, 0).unwrap().coins.is_empty());
     }
 

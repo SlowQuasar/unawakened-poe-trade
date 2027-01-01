@@ -13,7 +13,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CombineRgn, CreateFontW, CreateRectRgn, CreateSolidBrush,
     DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DeleteObject, DrawTextW, EndPaint, FrameRect, InvalidateRect,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, RGN_OR, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
+    HRGN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, RGN_OR, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
@@ -54,8 +54,9 @@ const HK_PRICE: i32 = 0;
 const HK_SETTINGS: i32 = 1;
 const HK_TOOLS: i32 = 2;
 /// The commands, and after them the saved searches.
-const HK_TYPED: i32 = HK_PINNED + 1;
+const HK_TYPED: i32 = HK_RUNES + 1;
 const HK_PINNED: i32 = HK_TOOLS + TOOLS.len() as i32;
+const HK_RUNES: i32 = HK_PINNED + 1;
 /// Faster commands make the game disconnect with "too many actions".
 const COMMAND_PAUSE: Duration = Duration::from_millis(300);
 
@@ -67,6 +68,10 @@ const WM_TYPE: u32 = WM_APP + 7;
 const WM_BOARD: u32 = WM_APP + 8;
 /// Leaves the board for the settings.
 const WM_SETTINGS: u32 = WM_APP + 9;
+/// `LABELS` has changed.
+const WM_LABELS: u32 = WM_APP + 10;
+/// `MESSAGE` has changed.
+const WM_SAY: u32 = WM_APP + 11;
 
 const TIMER_FOREGROUND: usize = 1;
 const TIMER_MOUSE: usize = 2;
@@ -90,6 +95,23 @@ static BOARD: AtomicBool = AtomicBool::new(false);
 static SHAPE: Mutex<Option<Vec<[i32; 4]>>> = Mutex::new(None);
 /// Hotkeys that another program already owns.
 static TAKEN: Mutex<Vec<Hotkey>> = Mutex::new(Vec::new());
+/// What is shown over the game besides the overlay.
+static LABELS: Mutex<Option<Labels>> = Mutex::new(None);
+/// What the notice says. None: that the program runs.
+static MESSAGE: Mutex<Option<String>> = Mutex::new(None);
+
+/// A picture over the game that the mouse goes through.
+pub struct Labels {
+    /// 0x00RRGGBB.
+    pub pixels: Vec<u32>,
+    pub width: i32,
+    pub height: i32,
+    /// On the screen.
+    pub x: i32,
+    pub y: i32,
+    /// The parts of it that can be seen.
+    pub parts: Vec<[i32; 4]>,
+}
 
 struct State {
     events: Sender<Event>,
@@ -110,6 +132,7 @@ struct State {
     tint: Option<HWND>,
     /// Says for a moment that the program runs.
     notice: Option<HWND>,
+    labels: Option<HWND>,
 }
 
 thread_local! {
@@ -163,14 +186,8 @@ pub fn shape_board(parts: Vec<[i32; 4]>) {
         return;
     }
     unsafe {
-        let whole = CreateRectRgn(0, 0, 0, 0);
-        for [left, top, right, bottom] in &parts {
-            let part = CreateRectRgn(*left, *top, *right, *bottom);
-            CombineRgn(Some(whole), Some(whole), Some(part), RGN_OR);
-            let _ = DeleteObject(part.into());
-        }
         // The system owns the region from here on.
-        SetWindowRgn(overlay, Some(whole), true);
+        SetWindowRgn(overlay, Some(region(&parts)), true);
     }
     *SHAPE.lock().unwrap() = Some(parts);
 }
@@ -246,6 +263,35 @@ pub fn control_window() -> HWND {
     hwnd(&CONTROL).unwrap_or_default()
 }
 
+/// Where the game was last. None: it is closed or minimized.
+pub fn game_area() -> Option<RECT> {
+    hwnd(&GAME).and_then(client_area)
+}
+
+/// Where the left mouse button is held down on the game, and not on one of our windows over it.
+pub fn game_pressed() -> Option<POINT> {
+    unsafe {
+        if GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0 {
+            return None;
+        }
+        let mut at = POINT::default();
+        GetCursorPos(&mut at).ok()?;
+        (GetAncestor(WindowFromPoint(at), GA_ROOT) == hwnd(&GAME)?).then_some(at)
+    }
+}
+
+/// Shows them while the game is in front, or takes them away.
+pub fn show_labels(labels: Option<Labels>) {
+    *LABELS.lock().unwrap() = labels;
+    post(WM_LABELS);
+}
+
+/// Says something over the game for a moment.
+pub fn say(message: &str) {
+    *MESSAGE.lock().unwrap() = Some(message.into());
+    post(WM_SAY);
+}
+
 /// Ends the whole program the way the tray does.
 pub fn quit() {
     post(WM_CLOSE);
@@ -273,6 +319,7 @@ unsafe fn run(events: Sender<Event>) {
             button_down: false,
             tint: None,
             notice: None,
+            labels: None,
         }));
 
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -299,7 +346,7 @@ unsafe fn run(events: Sender<Event>) {
         )
         .expect("cannot create the control window");
         CONTROL.store(control.0 as isize, Ordering::Release);
-        STATE.with_borrow_mut(|s| s.as_mut().map(|state| (state.tint, state.notice) = (create_tint(instance), create_notice(instance))));
+        STATE.with_borrow_mut(|s| s.as_mut().map(|state| (state.tint, state.notice, state.labels) = (create_tint(instance), create_notice(instance), create_labels(instance))));
 
         let mut tray = tray_data(control);
         let _ = Shell_NotifyIconW(NIM_ADD, &tray);
@@ -378,6 +425,61 @@ unsafe fn create_notice(instance: HINSTANCE) -> Option<HWND> {
     }
 }
 
+unsafe fn create_labels(instance: HINSTANCE) -> Option<HWND> {
+    unsafe {
+        let class = WNDCLASSW { lpfnWndProc: Some(labels_proc), hInstance: instance, lpszClassName: w!("UnawakenedLabels"), ..Default::default() };
+        RegisterClassW(&class);
+        let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+        let labels = CreateWindowExW(style, class.lpszClassName, None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None).ok()?;
+        SetLayeredWindowAttributes(labels, COLORREF(0), 245, LWA_ALPHA).ok()?;
+        Some(labels)
+    }
+}
+
+unsafe fn place_labels(state: &State) {
+    unsafe {
+        let Some(window) = state.labels else { return };
+        // The window may be drawn at once, which needs the labels as well.
+        let place = |labels: &Labels| (labels.x, labels.y, labels.width, labels.height, region(&labels.parts));
+        let place = if state.active.is_some() { LABELS.lock().unwrap().as_ref().map(place) } else { None };
+        let Some((x, y, width, height, parts)) = place else {
+            let _ = ShowWindow(window, SW_HIDE);
+            return;
+        };
+        SetWindowRgn(window, Some(parts), false);
+        let _ = SetWindowPos(window, Some(HWND_TOPMOST), x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = InvalidateRect(Some(window), None, false);
+    }
+}
+
+unsafe extern "system" fn labels_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        if msg != WM_PAINT {
+            return DefWindowProcW(window, msg, wparam, lparam);
+        }
+        let mut paint = PAINTSTRUCT::default();
+        let dc = BeginPaint(window, &mut paint);
+        if let Some(labels) = &*LABELS.lock().unwrap() {
+            crate::window::put_pixels(dc, &labels.pixels, labels.width, labels.height);
+        }
+        let _ = EndPaint(window, &paint);
+        LRESULT(0)
+    }
+}
+
+/// Belongs to the caller until a window gets it.
+unsafe fn region(parts: &[[i32; 4]]) -> HRGN {
+    unsafe {
+        let whole = CreateRectRgn(0, 0, 0, 0);
+        for [left, top, right, bottom] in parts {
+            let part = CreateRectRgn(*left, *top, *right, *bottom);
+            CombineRgn(Some(whole), Some(whole), Some(part), RGN_OR);
+            let _ = DeleteObject(part.into());
+        }
+        whole
+    }
+}
+
 /// Where the Electron version had it: in the middle, a fifth above the lower edge.
 fn notice_rect(game: RECT, scale: f32) -> (i32, i32, i32, i32) {
     let (width, height) = ((340.0 * scale) as i32, (64.0 * scale) as i32);
@@ -389,9 +491,6 @@ fn notice_rect(game: RECT, scale: f32) -> (i32, i32, i32, i32) {
 unsafe fn show_notice(state: &State, game: HWND) {
     unsafe {
         let (Some(notice), Some(area)) = (state.notice, client_area(game)) else { return };
-        if !settings::with(|settings| settings.ready_notice) {
-            return;
-        }
         // First to the right screen, whose scale counts.
         let _ = SetWindowPos(notice, None, area.left, area.top, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER);
         let (x, y, width, height) = notice_rect(area, notice_scale(notice));
@@ -412,7 +511,9 @@ unsafe extern "system" fn notice_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 let _ = KillTimer(Some(window), 1);
                 let _ = ShowWindow(window, SW_HIDE);
                 // Said once; the next game window only hears that the program runs.
-                crate::update::UPDATED.store(false, Ordering::Release);
+                if MESSAGE.lock().unwrap().is_none() {
+                    crate::update::UPDATED.store(false, Ordering::Release);
+                }
             }
             WM_PAINT => paint_notice(window),
             _ => return DefWindowProcW(window, msg, wparam, lparam),
@@ -438,7 +539,9 @@ unsafe fn paint_notice(window: HWND) {
             let _ = DestroyIcon(HICON(image.0));
         }
         SetBkMode(dc, TRANSPARENT);
+        let message = MESSAGE.lock().unwrap().clone();
         let text = match crate::update::UPDATED.load(Ordering::Acquire) {
+            _ if message.is_some() => message.as_deref().unwrap_or_default(),
             true => t("새 버전을 적용했습니다. 실행 중입니다.", "The new version is ready and running."),
             false => t("적용되었습니다. 실행 중입니다.", "Ready and running."),
         };
@@ -462,11 +565,35 @@ unsafe fn paint_notice(window: HWND) {
 static PRETENDED: std::sync::LazyLock<Option<AtomicIsize>> =
     std::sync::LazyLock::new(|| std::env::var_os("UNAWAKENED_HIDDEN_DESKTOP").map(|_| AtomicIsize::new(0)));
 
+/// Nothing is drawn there either, so the game window has to draw itself: into `dc`, with `corner` at 0, 0.
+#[cfg(debug_assertions)]
+pub fn print_game(dc: windows::Win32::Graphics::Gdi::HDC, corner: [i32; 2]) -> bool {
+    use windows::Win32::Graphics::Gdi::{BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC, ReleaseDC, SRCCOPY};
+    windows::core::link!("user32.dll" "system" fn PrintWindow(window: HWND, dc: windows::Win32::Graphics::Gdi::HDC, flags: u32) -> BOOL);
+    let (Some(game), Some(area)) = (hwnd(&GAME).filter(|_| PRETENDED.is_some()), game_area()) else { return false };
+    unsafe {
+        let screen = GetDC(None);
+        let whole = CreateCompatibleDC(Some(screen));
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let before = SelectObject(whole, bitmap.into());
+        // 1: without the title and the borders.
+        let _ = PrintWindow(game, whole, 1);
+        let _ = BitBlt(dc, 0, 0, width, height, Some(whole), corner[0], corner[1], SRCCOPY);
+        SelectObject(whole, before);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(whole);
+        ReleaseDC(None, screen);
+    }
+    true
+}
+
 unsafe fn front() -> HWND {
     unsafe {
         #[cfg(debug_assertions)]
         if let Some(pretended) = &*PRETENDED {
-            return hwnd(pretended).unwrap_or_else(|| FindWindowW(None, w!("Path of Exile")).unwrap_or_default());
+            let game = || FindWindowW(None, w!("Path of Exile")).or_else(|_| FindWindowW(None, w!("Path of Exile 2"))).unwrap_or_default();
+            return hwnd(pretended).unwrap_or_else(game);
         }
         GetForegroundWindow()
     }
@@ -535,7 +662,8 @@ unsafe fn update_foreground() {
             let active = detected.map(|game| (game, foreground));
 
             if let Some((game, window)) = active {
-                if state.game_window != Some(window) {
+                if state.game_window != Some(window) && settings::with(|settings| settings.ready_notice) {
+                    *MESSAGE.lock().unwrap() = None;
                     show_notice(state, window);
                 }
                 state.game_window = Some(window);
@@ -553,6 +681,10 @@ unsafe fn update_foreground() {
                 state.active = active;
                 register_hotkeys(active.is_some());
                 watch_wheel(state);
+                if active.is_none() {
+                    place_labels(state);
+                    crate::expedition::send(crate::expedition::Message::Left);
+                }
             }
             if active.is_none() && !is_overlay {
                 set_visible(state, false);
@@ -909,6 +1041,12 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 run_typed(settings::with(|settings| settings.commands.len()) + wparam.0);
             }
             WM_BOARD => show_board(),
+            WM_LABELS => STATE.with_borrow(|s| s.as_ref().map(|state| place_labels(state)).unwrap_or_default()),
+            WM_SAY => STATE.with_borrow(|s| {
+                if let Some(state) = s && let Some((_, game)) = state.active {
+                    show_notice(state, game);
+                }
+            }),
             WM_SETTINGS => {
                 STATE.with_borrow(|s| s.as_ref().map(|state| set_visible(state, false)));
                 crate::window::open_settings(true, wparam.0 != 0);
@@ -1002,7 +1140,13 @@ unsafe fn on_hotkey(id: i32) {
             HK_SETTINGS if crate::window::settings_open() => crate::window::open_settings(true, false),
             HK_SETTINGS if overlay_visible() && showing_board() => close_overlay(),
             HK_SETTINGS => show_board(),
-            id if (HK_TOOLS..HK_TYPED).contains(&id) => STATE.with_borrow(|s| {
+            HK_RUNES => {
+                let game = STATE.with_borrow(|s| s.as_ref()?.active.map(|(game, _)| game));
+                if let Some(game) = game {
+                    crate::expedition::send(crate::expedition::Message::Press(game));
+                }
+            }
+            id if (HK_TOOLS..HK_PINNED).contains(&id) => STATE.with_borrow(|s| {
                 let Some(state) = s else { return };
                 let Some((game, _)) = state.active else { return };
                 let _ = state.events.send(Event::Tool { game, tool: TOOLS[(id - HK_TOOLS) as usize] });
