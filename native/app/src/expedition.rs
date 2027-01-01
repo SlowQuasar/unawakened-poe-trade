@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use crate::coins::{self, unix_time};
-use crate::combinations::{self, AREA, Names, Picture, Reader, Row};
+use crate::combinations::{self, AREA, Picture, Reader, Row, Seen};
 use crate::gems;
 use crate::platform::{self, Labels};
 use crate::runes::{self, About, Rating, Why};
@@ -30,6 +30,8 @@ const LATE: u64 = 90 * 60;
 const LOOK: Duration = Duration::from_millis(300);
 /// How often, and how many times, to read a list again that has lines nobody could read.
 const AGAIN: (Duration, u32) = (Duration::from_millis(900), 5);
+/// How long, and how many times, to wait until a list that changed stays the same.
+const SETTLE: (Duration, u32) = (Duration::from_millis(60), 4);
 /// How often to look at the mouse meanwhile. A click is longer than that.
 const MOUSE: Duration = Duration::from_millis(30);
 /// The book that has the list: left, top, right and bottom, like `AREA`.
@@ -94,9 +96,8 @@ pub fn spawn(view: worker::Shared, prices: coins::Shared) {
 
 struct Shown {
     game: RECT,
-    picture: Picture,
+    seen: Seen,
     rows: Vec<Row>,
-    names: Names,
     /// When it was read, and how often that was tried while it stayed the same.
     read: (Instant, u32),
     /// What is on the screen now.
@@ -132,7 +133,7 @@ impl Work {
     }
 
     fn beside_book(&self, at: POINT) -> bool {
-        self.shown.as_ref().is_some_and(|shown| beside_book(shown.game, shown.picture.scale, at))
+        self.shown.as_ref().is_some_and(|shown| beside_book(shown.game, shown.seen.picture.scale, at))
     }
 
     fn read(&mut self) -> Result<Shown, &'static str> {
@@ -144,46 +145,66 @@ impl Work {
             _ => self.reader.insert(Reader::new(english)),
         };
         let scale = combinations::scale(game.bottom - game.top);
-        let [left, top, right, bottom] = AREA.map(|side| (side * scale).round() as i32);
-        let picture = look_at(game, [left, top, right, bottom], scale).ok_or(t("게임 화면을 읽지 못했습니다.", "Cannot see the game."))?;
+        let picture = look_at(game, area(scale), scale).ok_or(t("게임 화면을 읽지 못했습니다.", "Cannot see the game."))?;
         let rows = reader.read(&picture);
         if rows.iter().all(|row| row.reward.is_none()) {
             return Err(missing);
         }
-        let names = picture.names(&rows);
-        Ok(Shown { game, picture, rows, names, read: (Instant::now(), 1), tags: None })
+        Ok(Shown { game, seen: Seen::new(picture), rows, read: (Instant::now(), 1), tags: None })
     }
 
-    /// Follows the list: it can be closed, scrolled, or show other combinations.
+    /// Follows the list: it can be closed, scrolled, or show other combinations. A box that the game shows over
+    /// it is no change.
     fn look(&mut self) {
-        let Some(shown) = &self.shown else { return };
-        let same = platform::game_area() == Some(shown.game) && {
-            let top = (AREA[1] * shown.picture.scale).round() as i32;
-            let Names { columns, lines } = &shown.names;
-            let part = [columns.start as i32, top + lines.start as i32, columns.end as i32, top + lines.end as i32];
-            look_at(shown.game, part, shown.picture.scale).is_some_and(|now| !shown.picture.changed(&now, &shown.names))
-        };
-        let unread = |rows: &[Row]| rows.iter().filter(|row| row.reward.is_none()).count();
-        let (missing, (time, times)) = (unread(&shown.rows), shown.read);
-        if !same {
-            match self.read() {
-                Ok(new) => {
-                    let tags = self.shown.take().and_then(|shown| shown.tags);
-                    self.shown = Some(Shown { tags, ..new });
-                }
-                Err(_) => return self.hide(),
+        let (Some(shown), Some(reader)) = (&mut self.shown, &self.reader) else { return };
+        let (game, scale) = (shown.game, shown.seen.picture.scale);
+        let see = || look_at(game, area(scale), scale).filter(|_| platform::game_area() == Some(game));
+        let Some(mut now) = see() else { return self.read_again() };
+        let mut added = shown.seen.add(&now);
+        for _ in 0..SETTLE.1 {
+            if added.is_some() || !now.has_list() {
+                break;
             }
-        } else if missing > 0 && times < AGAIN.1 && time.elapsed() >= AGAIN.0 {
+            // Something may be appearing just now.
+            std::thread::sleep(SETTLE.0);
+            let Some(next) = see() else { break };
+            added = shown.seen.add(&next);
+            if Seen::new(std::mem::replace(&mut now, next)).add(&now).is_some() {
+                break;
+            }
+        }
+        let known = |rows: &[Row]| rows.iter().filter(|row| row.reward.is_some()).count();
+        let (time, times) = shown.read;
+        match added {
+            None => return self.read_again(),
+            Some(true) => {
+                let rows = reader.read(&shown.seen.picture);
+                if known(&rows) >= known(&shown.rows) {
+                    shown.rows = rows;
+                }
+            }
             // It may have been read while the list was still appearing.
-            let new = self.read().ok().filter(|new| unread(&new.rows) < missing);
-            if let Some(shown) = &mut self.shown {
-                if let Some(new) = new {
-                    (shown.picture, shown.rows, shown.names) = (new.picture, new.rows, new.names);
+            Some(false) if known(&shown.rows) < shown.rows.len() && times < AGAIN.1 && time.elapsed() >= AGAIN.0 => {
+                let rows = reader.read(&now);
+                if known(&rows) > known(&shown.rows) {
+                    (shown.seen, shown.rows) = (Seen::new(now), rows);
                 }
                 shown.read = (Instant::now(), times + 1);
             }
+            Some(false) => {}
         }
         self.draw();
+    }
+
+    fn read_again(&mut self) {
+        match self.read() {
+            Ok(new) => {
+                let tags = self.shown.take().and_then(|shown| shown.tags);
+                self.shown = Some(Shown { tags, ..new });
+                self.draw();
+            }
+            Err(_) => self.hide(),
+        }
     }
 
     fn draw(&mut self) {
@@ -239,7 +260,7 @@ impl Work {
             _ if waiting || worth.contains(&Worth::Waiting) => t("시세 받는 중…", "getting prices…").to_owned(),
             _ => t("시세를 받지 못했습니다", "no prices").to_owned(),
         };
-        let scale = shown.picture.scale;
+        let scale = shown.seen.picture.scale;
         let top = (AREA[1] * scale).round();
         let (lines, advice) = lines(&shown.rows, &worth, top, !waiting);
         let tags = Tags { scale, lines, head, advice, late: problem.is_some() || age.is_some_and(|age| age > LATE) };
@@ -392,6 +413,11 @@ fn head(age: Option<u64>, gems: Option<u64>, now: u64) -> String {
         (_, true) => format!("{clock} 시세 · {}시간 전", minutes / 60),
         (_, false) => format!("{clock} · {} h ago", minutes / 60),
     }
+}
+
+/// `AREA` in pixels of the game.
+fn area(scale: f32) -> [i32; 4] {
+    AREA.map(|side| (side * scale).round() as i32)
 }
 
 /// What the screen shows at `part` of the game window: left, top, right and bottom.

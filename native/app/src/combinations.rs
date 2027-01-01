@@ -28,6 +28,12 @@ const MOST_RUNES: usize = 10;
 const RUNE_TOP: f32 = 2.5;
 const RUNE_SIZE: f32 = 44.5;
 const RUNE_EDGE: f32 = RUNE_SIZE * 7.0 / 68.0;
+/// The part of `AREA` that has the lines. Above it is the time of the prices, which this app shows there.
+const LIST: [f32; 4] = [70.0, 190.0, 710.0, 890.0];
+/// It is compared in squares of this size. Names end in the columns from `NAMES` on.
+const SQUARE: f32 = 20.0;
+const SQUARES: [usize; 2] = [((LIST[2] - LIST[0]) / SQUARE) as usize, ((LIST[3] - LIST[1]) / SQUARE) as usize];
+const NAMES: usize = 22;
 
 pub fn scale(game_height: i32) -> f32 {
     game_height as f32 / HEIGHT
@@ -188,28 +194,92 @@ impl Picture {
         likeness
     }
 
-    /// Whether the text of the list is no longer what it was in `before`. `now` has only the part `names`
-    /// of it.
-    pub fn changed(&self, now: &Picture, names: &Names) -> bool {
-        if (now.width, now.height) != (names.columns.len(), names.lines.len()) {
-            return true;
-        }
-        let (mut seen, mut other) = (0, 0);
-        for y in (0..now.height).step_by(2) {
-            for x in (0..now.width).step_by(2) {
-                let before = gray(self.at(x + names.columns.start, y + names.lines.start));
-                seen += 1;
-                other += usize::from(before.abs_diff(gray(now.at(x, y))) > 60);
-            }
-        }
-        // A light that moves over the paper is no change.
-        other * 100 > seen
+    /// Whether this shows a list. Other windows have bright strips too, but hardly any that look like they had runes.
+    pub fn has_list(&self) -> bool {
+        self.strips().iter().any(|strip| strip.runes >= 2)
     }
 
-    /// The part that shows whether the list is still there.
-    pub fn names(&self, rows: &[Row]) -> Names {
-        let lines = rows.first().map_or(0, |row| row.lines.start)..rows.last().map_or(0, |row| row.lines.end);
-        Names { columns: self.x(520.0)..self.x(700.0), lines }
+    /// The columns and lines of each square of `LIST`, row by row.
+    fn squares(&self) -> impl Iterator<Item = [Range<usize>; 2]> + use<> {
+        let (scale, width, height) = (self.scale, self.width, self.height);
+        let side = move |from: f32, index: usize, end: usize| {
+            let at = |index: usize| (((from + SQUARE * index as f32) * scale).round() as usize).min(end);
+            at(index)..at(index + 1)
+        };
+        (0..SQUARES[1]).flat_map(move |line| (0..SQUARES[0]).map(move |column| [side(LIST[0] - AREA[0], column, width), side(LIST[1] - AREA[1], line, height)]))
+    }
+
+    /// The light of each square. Neither letters nor runes cover half of one, so it is that of what is behind them.
+    fn light(&self) -> Vec<u8> {
+        let light = |[columns, lines]: [Range<usize>; 2]| {
+            let mut pixels: Vec<u8> = lines.step_by(2).flat_map(|y| columns.clone().step_by(2).map(move |x| gray(self.at(x, y)))).collect();
+            let middle = pixels.len() / 2;
+            if pixels.is_empty() { 0 } else { *pixels.select_nth_unstable(middle).1 }
+        };
+        self.squares().map(light).collect()
+    }
+
+    /// Which squares no box hides, nor touches. Paper has a light of 200 or more, below a box it is less than 80.
+    fn clear(light: &[u8]) -> Vec<bool> {
+        let dark: Vec<bool> = light.iter().map(|light| *light < 90).collect();
+        let [columns, lines] = SQUARES;
+        let around = |at: usize, end: usize| at.saturating_sub(1)..(at + 2).min(end);
+        let touched = |index: usize| around(index / columns, lines).any(|line| around(index % columns, columns).any(|column| dark[line * columns + column]));
+        (0..dark.len()).map(|index| !touched(index)).collect()
+    }
+}
+
+/// The list as far as it was seen. In the game, a dark box describes what the mouse points at, and hides a
+/// part of the list. What was seen of that part before still holds.
+pub struct Seen {
+    pub picture: Picture,
+    clear: Vec<bool>,
+}
+
+impl Seen {
+    pub fn new(picture: Picture) -> Self {
+        Self { clear: Picture::clear(&picture.light()), picture }
+    }
+
+    /// Adds what is in sight now, and says whether that shows more of the lines. None if this is not the same list.
+    pub fn add(&mut self, now: &Picture) -> Option<bool> {
+        if (now.width, now.height) != (self.picture.width, self.picture.height) {
+            return None;
+        }
+        let light = now.light();
+        let clear = Picture::clear(&light);
+        let squares: Vec<_> = now.squares().collect();
+        // A light that moves over the paper is no change.
+        let changed = |[columns, lines]: &[Range<usize>; 2]| {
+            let other = |x: usize, y: usize| gray(self.picture.at(x, y)).abs_diff(gray(now.at(x, y))) > 60;
+            lines.clone().step_by(2).map(|y| columns.clone().step_by(2).filter(|x| other(*x, y)).count()).sum::<usize>() * 4
+        };
+        let area = (SQUARE * now.scale).powi(2);
+        // Letters that changed, squares that changed, and those that did not.
+        let (mut letters, mut others, mut same) = (0.0, 0, 0);
+        for (index, square) in squares.iter().enumerate().filter(|(index, _)| self.clear[*index] && clear[*index]) {
+            let part = changed(square) as f32 / area;
+            if index % SQUARES[0] >= NAMES {
+                letters += part;
+            }
+            if part > 0.1 { others += 1 } else { same += 1 }
+        }
+        // Too little in sight to tell, such as when the book is closed. One rune may look different below the mouse.
+        let known = self.clear.iter().filter(|clear| **clear).count();
+        if same * 10 <= known || letters > 0.25 || others > 16 {
+            return None;
+        }
+        let mut new = false;
+        for (index, [columns, lines]) in squares.into_iter().enumerate().filter(|(index, _)| clear[*index]) {
+            if !std::mem::replace(&mut self.clear[index], true) {
+                new |= light[index] > 190;
+                for y in lines {
+                    let line = y * now.width;
+                    self.picture.pixels[line + columns.start..line + columns.end].copy_from_slice(&now.pixels[line + columns.start..line + columns.end]);
+                }
+            }
+        }
+        Some(new)
     }
 }
 
@@ -226,13 +296,6 @@ impl Strip {
     fn runes_before(&self) -> usize {
         if self.name == self.lines { self.runes } else { 0 }
     }
-}
-
-/// In pixels of the picture.
-#[derive(Clone, Debug)]
-pub struct Names {
-    pub columns: Range<usize>,
-    pub lines: Range<usize>,
 }
 
 /// The names below each other on white, so that there is nothing else to read.
@@ -388,11 +451,10 @@ impl Reader {
 
     /// Empty: the list is not open.
     pub fn read(&self, picture: &Picture) -> Vec<Row> {
-        let strips = picture.strips();
-        // Other windows have bright strips too, but hardly any that look like they had runes.
-        if !strips.iter().any(|strip| strip.runes >= 2) {
+        if !picture.has_list() {
             return Vec::new();
         }
+        let strips = picture.strips();
         let mut rows: Vec<Row> = strips.iter().map(|strip| Row { lines: strip.lines.clone(), reward: None, carried: None }).collect();
         let mut off = (0, 0);
         let mut by_runes: Vec<Vec<Reward>> = Vec::new();
@@ -657,20 +719,114 @@ pub mod tests {
         assert!(white.strips().is_empty());
     }
 
+    /// The box that describes a rune, over some lines. Taken in the game.
+    pub fn hidden() -> Picture {
+        open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../samples/ko/poe2/rune-combinations-box.png"))
+    }
+
+    fn copy(picture: &Picture) -> Picture {
+        Picture { pixels: picture.pixels.clone(), ..*picture }
+    }
+
+    /// The same picture with that box at another place.
+    fn with_box(picture: &Picture, left: f32, top: f32) -> Picture {
+        static FROM: OnceLock<Picture> = OnceLock::new();
+        let (from, mut picture) = (FROM.get_or_init(hidden), copy(picture));
+        let size = [372.0, 198.0].map(|side: f32| (side * picture.scale) as usize);
+        for (y, x) in (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (y, x))) {
+            let [to_x, to_y] = [left * picture.scale + x as f32, top * picture.scale + y as f32].map(|at| at as usize);
+            if to_x < picture.width && to_y < picture.height {
+                let of = |at: usize, start: f32| (start + at as f32 / picture.scale * from.scale) as usize;
+                picture.pixels[to_y * picture.width + to_x] = from.at(of(x, 438.0), of(y, 177.0));
+            }
+        }
+        picture
+    }
+
+    const PLACES: [(f32, f32); 7] = [(293.0, 118.0), (80.0, 60.0), (130.0, 180.0), (340.0, 45.0), (340.0, 250.0), (500.0, 100.0), (347.0, 320.0)];
+
+    #[test]
+    fn a_box_over_the_list_changes_nothing() {
+        for (name, picture) in [("sample", sample()), ("two lines", two_lines()), ("carried", carried()), ("same", same())] {
+            let mut seen = Seen::new(copy(&picture));
+            assert_eq!(seen.add(&picture), Some(false), "{name}");
+            for (left, top) in PLACES {
+                assert_eq!(seen.add(&with_box(&picture, left, top)), Some(false), "{name} {left} {top}");
+            }
+            assert!(seen.picture.pixels == picture.pixels);
+            let lighter = Picture { pixels: picture.pixels.iter().map(|pixel| pixel | 0x0F0F0F).collect(), ..picture };
+            // A dark corner of the page may pass for a box that is gone.
+            assert!(seen.add(&lighter).is_some(), "{name}");
+        }
+    }
+
     #[test]
     fn sees_when_the_list_changes() {
-        let picture = sample();
-        let rows: Vec<_> = picture.strips().into_iter().map(|strip| Row { lines: strip.lines, reward: None, carried: None }).collect();
-        let names = picture.names(&rows);
-        let part = |from: &Picture, down: usize| {
-            let pixels = names.lines.clone().flat_map(|y| names.columns.clone().map(move |x| from.at(x, y + down))).collect();
-            Picture { pixels, width: names.columns.len(), height: names.lines.len(), scale: from.scale }
+        let moved = |picture: &Picture, by: f32| {
+            let mut moved = copy(picture);
+            let by = (by * moved.scale) as usize * moved.width;
+            let end = moved.pixels.len() - by;
+            moved.pixels.copy_within(by.., 0);
+            moved.pixels[end..].fill(0x00B0A080);
+            moved
         };
-        assert!(!picture.changed(&part(&picture, 0), &names));
-        // Scrolled by one line.
-        assert!(picture.changed(&part(&picture, 62), &names));
-        let lighter = Picture { pixels: picture.pixels.iter().map(|pixel| pixel | 0x0F0F0F).collect(), ..sample() };
-        assert!(!picture.changed(&part(&lighter, 0), &names));
+        // The others are not as large as this one.
+        assert_eq!(Seen::new(carried()).add(&sample()), None);
+        for (one, other) in [(carried(), same()), (two_lines(), carried())] {
+            assert_eq!(Seen::new(copy(&one)).add(&other), None);
+            assert_eq!(Seen::new(copy(&other)).add(&one), None);
+            for (left, top) in PLACES {
+                assert_eq!(Seen::new(copy(&one)).add(&with_box(&other, left, top)), None, "{left} {top}");
+                assert_eq!(Seen::new(with_box(&one, left, top)).add(&other), None, "{left} {top}");
+            }
+            // Scrolled by a line, or a few pixels.
+            assert_eq!(Seen::new(copy(&one)).add(&moved(&one, 62.2)), None);
+            assert_eq!(Seen::new(copy(&one)).add(&moved(&one, 9.0)), None);
+            // The book is closed, in the dark and in the light.
+            for color in [0x00101010, 0x00808080, 0x00FFFFFF] {
+                let closed = Picture { pixels: vec![color; one.pixels.len()], ..copy(&one) };
+                assert_eq!(Seen::new(copy(&one)).add(&closed), None, "{color:x}");
+            }
+        }
+        // Only the last lines are gone.
+        let all = same();
+        let mut shorter = copy(&all);
+        let from = (560.0 * shorter.scale) as usize * shorter.width;
+        let count = (190.0 * shorter.scale) as usize * shorter.width;
+        let blank = shorter.pixels[from..from + count].to_vec();
+        let to = (360.0 * shorter.scale) as usize * shorter.width;
+        shorter.pixels[to..to + count].copy_from_slice(&blank);
+        assert_eq!(Seen::new(all).add(&shorter), None);
+    }
+
+    #[test]
+    fn what_the_box_hid_is_read_later() {
+        let reader = Reader::new(false);
+        let short = |rows: Vec<Row>| rows.into_iter().map(|row| (row.lines, row.reward, row.carried)).collect::<Vec<_>>();
+        for picture in [carried(), same()] {
+            let all = short(reader.read(&picture));
+            for (left, top) in PLACES.into_iter().step_by(2) {
+                // Nothing wrong before.
+                let mut seen = Seen::new(with_box(&picture, left, top));
+                for (lines, reward, _) in short(reader.read(&seen.picture)) {
+                    let right = all.iter().find(|(others, ..)| others.contains(&((lines.start + lines.end) / 2)));
+                    assert!(reward.is_none() || right.is_some_and(|(_, right, _)| *right == reward), "{left} {top} {reward:?}");
+                }
+                assert_eq!(seen.add(&picture), Some(true), "{left} {top}");
+                assert_eq!(seen.add(&picture), Some(false));
+                assert!(short(reader.read(&seen.picture)) == all, "{left} {top}");
+            }
+            // The box moves, and the list is never seen without it.
+            let mut seen = Seen::new(with_box(&picture, 293.0, 60.0));
+            assert_eq!(seen.add(&with_box(&picture, 293.0, 330.0)), Some(true));
+            assert!(short(reader.read(&seen.picture)) == all);
+        }
+        // As it was in the game: only what nothing hides is known.
+        let titles: Vec<_> = reader.read(&hidden()).into_iter().map(|row| row.reward.map(|reward| reward.title)).collect();
+        println!("{titles:?}");
+        assert_eq!((titles.len(), titles[0].as_deref(), titles[4].as_deref()), (5, Some("상위 진화의 오브"), Some("미가공 스킬 젬")));
+        let right = ["상위 진화의 오브", "미가공 스킬 젬 (19레벨)", "수호 룬", "정신 룬", "미가공 스킬 젬"];
+        assert!(titles.iter().zip(right).all(|(title, right)| title.as_deref().is_none_or(|title| title == right)));
     }
 
     #[test]
