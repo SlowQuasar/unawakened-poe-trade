@@ -556,6 +556,12 @@ impl Client {
         format!("https://{}/{site}/{}?q={}", self.host, encode(league), encode(&query.body(game)))
     }
 
+    /// Whether a search that the user did not start may go now, without using up what the user needs.
+    /// `looking`: the user sees that it is missing.
+    pub fn has_room(&self, looking: bool) -> bool {
+        self.limits.has_room(&Real, looking)
+    }
+
     pub fn search(&self, game: Game, league: &str, query: &Query) -> Result<SearchResult, Error> {
         let realm = if game == Game::Poe2 { "poe2/" } else { "" };
         self.request(

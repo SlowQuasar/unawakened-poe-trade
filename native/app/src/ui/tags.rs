@@ -2,9 +2,10 @@
 
 use egui::{Align2, Color32, CornerRadius, Event, FontId, Painter, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 
-use super::style::{BAR, BUTTON, Icons, MUTED, TEXT, WARNING};
+use super::style::{BAR, BUTTON, ERROR, INSTANT, Icons, MUTED, TEXT, WARNING};
 use crate::font::{self, bold};
 use crate::raster::{Canvas, Raster};
+use crate::runes::{About, Rating};
 use crate::settings::t;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -21,9 +22,22 @@ pub enum Tag {
     },
     /// Nobody can tell what this is worth, such as a random unique.
     Unpriced,
+    /// The trade site has no offers.
+    Unsold,
     Waiting,
     /// The name could not be read for certain.
     Unread,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    /// Where its middle is.
+    pub middle: f32,
+    pub tag: Tag,
+    /// The rune that this line carries on to the next remnants.
+    pub rune: Option<About>,
+    /// Says that this line should be chosen.
+    pub advice: Option<&'static str>,
 }
 
 /// Lengths are pixels from the corner of the game window.
@@ -31,9 +45,10 @@ pub enum Tag {
 pub struct Tags {
     /// See `combinations::scale`.
     pub scale: f32,
-    /// The middle of each line and what to write beside it.
-    pub lines: Vec<(f32, Tag)>,
+    pub lines: Vec<Line>,
     pub head: String,
+    /// Which line to choose and why, and below it when to choose another one.
+    pub advice: Vec<String>,
     /// The prices are older than they should be.
     pub late: bool,
 }
@@ -47,15 +62,22 @@ pub struct Drawn {
     pub parts: Vec<[i32; 4]>,
 }
 
-/// Where the lines of the list end, and how far the tags may reach.
-const LEFT: f32 = 717.0;
+/// Right of the lines and of the scroll bar that a long list has, and how far the tags may reach.
+const LEFT: f32 = 736.0;
 const WIDEST: f32 = 240.0;
-/// The head stands to the right of the title of the list.
-const HEAD: f32 = 290.0;
-const HEAD_ABOVE: f32 = 53.0;
+/// Where the runes are that are carried on, and how far these tags may reach.
+const RUNE: f32 = 898.0;
+const WIDEST_RUNE: f32 = 900.0;
+/// The head stands to the right of the title of the list, which never moves. It must not touch the lines:
+/// they are read from the screen again and again.
+const HEAD: f32 = 294.0;
+const HEAD_MIDDLE: f32 = 172.0;
+/// The advice grows upwards from there by this much for each further line.
+const ADVICE: f32 = 25.0;
 
 fn amount_text(amount: f64) -> String {
     match amount {
+        ..0.005 => "<0.01".into(),
         100.0.. => format!("{amount:.0}"),
         1.0.. => format!("{amount:.1}"),
         _ => format!("{amount:.2}"),
@@ -64,10 +86,12 @@ fn amount_text(amount: f64) -> String {
 
 impl Tags {
     fn area(&self) -> Rect {
-        let middle = |line: Option<&(f32, Tag)>| line.map_or(0.0, |(middle, _)| *middle);
-        let (first, last) = (middle(self.lines.first()), middle(self.lines.last()));
+        let last = self.lines.last().map_or(0.0, |line| line.middle);
+        let runes = !self.advice.is_empty() || self.lines.iter().any(|line| line.rune.is_some());
+        let widest = if runes { WIDEST_RUNE } else { WIDEST };
         let at = |x: f32, y: f32| pos2((x * self.scale).round(), y.round());
-        Rect::from_min_max(at(LEFT - HEAD, first - 76.0 * self.scale), at(LEFT + WIDEST, last + 26.0 * self.scale))
+        let above = self.advice.len().saturating_sub(1) as f32 * ADVICE;
+        Rect::from_min_max(at(LEFT - HEAD, (HEAD_MIDDLE - 20.0 - above) * self.scale), at(LEFT + widest, last + 26.0 * self.scale))
     }
 
     /// Returns where something can be seen.
@@ -76,13 +100,14 @@ impl Tags {
         let size = |length: f32| (length * scale).round();
         let edge = CornerRadius::same(size(4.0) as u8);
         let mut parts = Vec::new();
-        for (middle, tag) in &self.lines {
+        for Line { middle, tag, rune, advice } in &self.lines {
             let (text, font, color, currency) = match tag {
                 Tag::Price { amount, currency, doubtful, best, .. } => {
                     let color = if *best { WARNING } else if *doubtful { MUTED } else { TEXT };
                     (amount_text(*amount), bold(size(24.0)), color, Some(*currency))
                 }
                 Tag::Unpriced => (t("시세 없음", "no price").into(), FontId::proportional(size(17.0)), MUTED, None),
+                Tag::Unsold => (t("매물 없음", "none sold").into(), FontId::proportional(size(17.0)), MUTED, None),
                 Tag::Waiting => ("…".into(), FontId::proportional(size(20.0)), MUTED, None),
                 Tag::Unread => ("?".into(), FontId::proportional(size(20.0)), MUTED, None),
             };
@@ -121,13 +146,61 @@ impl Tags {
                 x += wide + size(3.0);
             }
             parts.push(place);
+            let small = |text: &str, color| painter.layout_no_wrap(text.into(), FontId::proportional(size(15.0)), color);
+            let strong = |text: &str, length, color| painter.layout_no_wrap(text.into(), bold(size(length)), color);
+            let mut texts = Vec::new();
+            if let Some(rune) = rune {
+                let color = match rune.rating {
+                    Rating::Best => WARNING,
+                    Rating::Good | Rating::Fair => INSTANT,
+                    Rating::Plain => MUTED,
+                    Rating::Bad => ERROR,
+                };
+                texts.push(strong(&format!("→ {}", rune.name), 19.0, color));
+                texts.push(small(rune.effect, if rune.rating > Rating::Plain { TEXT } else { MUTED }));
+            }
+            if let Some(advice) = advice {
+                texts.push(strong(advice, 15.0, WARNING));
+            }
+            if texts.is_empty() {
+                continue;
+            }
+            let wide: f32 = texts.iter().map(|text| text.size().x + size(9.0)).sum();
+            let place = Rect::from_min_size(pos2(size(RUNE) - corner.x, top), vec2((wide + size(9.0)).ceil(), size(41.0)));
+            painter.rect_filled(place, edge, BAR);
+            let line = if advice.is_some() { Stroke::new(size(2.0).max(1.0), WARNING) } else { Stroke::new(1.0, BUTTON) };
+            painter.rect_stroke(place, edge, line, StrokeKind::Inside);
+            let mut x = place.left() + size(9.0);
+            for text in texts {
+                let wide = text.size();
+                painter.galley(pos2(x.round(), (place.center().y - wide.y / 2.0).round()), text, TEXT);
+                x += wide.x + size(9.0);
+            }
+            parts.push(place);
         }
-        if let Some((first, _)) = self.lines.first() {
-            let middle = first - HEAD_ABOVE * scale - corner.y;
+        if !self.advice.is_empty() {
+            let galleys = self.advice.iter().enumerate().map(|(index, text)| match index {
+                0 => painter.layout_no_wrap(text.clone(), bold(size(16.0)), WARNING),
+                _ => painter.layout_no_wrap(text.clone(), FontId::proportional(size(15.0)), TEXT),
+            });
+            let galleys: Vec<_> = galleys.collect();
+            let wide = galleys.iter().map(|galley| galley.size().x).fold(0.0, f32::max) + size(18.0);
+            let high = size(30.0) + size(ADVICE) * (galleys.len() - 1) as f32;
+            let bottom = ((HEAD_MIDDLE + 15.0) * scale - corner.y).round();
+            let place = Rect::from_min_size(pos2(size(LEFT) - corner.x, bottom - high), vec2(wide.ceil(), high));
+            painter.rect_filled(place, edge, BAR);
+            for (index, galley) in galleys.into_iter().enumerate() {
+                let middle = place.top() + size(15.0) + size(ADVICE) * index as f32;
+                painter.galley(pos2(place.left() + size(9.0), (middle - galley.size().y / 2.0).round()), galley, TEXT);
+            }
+            parts.push(place);
+        }
+        {
+            let middle = HEAD_MIDDLE * scale - corner.y;
             let color = if self.late { WARNING } else { MUTED };
             let galley = painter.layout_no_wrap(self.head.clone(), FontId::proportional(size(17.0)), color);
             let wide = vec2(galley.size().x + size(16.0), size(30.0));
-            let place = Align2::RIGHT_CENTER.anchor_size(pos2(size(LEFT - 7.0) - corner.x, middle.round()), wide);
+            let place = Align2::RIGHT_CENTER.anchor_size(pos2(size(LEFT - 26.0) - corner.x, middle.round()), wide);
             let place = Rect::from_min_size(place.min.round(), wide.ceil());
             painter.rect_filled(place, edge, BAR);
             painter.galley((place.center() - galley.size() / 2.0).round(), galley, color);
@@ -177,7 +250,7 @@ mod tests {
 
     #[test]
     fn shows_every_digit_that_matters() {
-        assert_eq!([0.046, 1.0, 33.42, 331.4].map(amount_text), ["0.05", "1.0", "33.4", "331"]);
+        assert_eq!([0.001, 0.046, 1.0, 33.42, 331.4].map(amount_text), ["<0.01", "0.05", "1.0", "33.4", "331"]);
     }
 
     #[test]
@@ -188,8 +261,9 @@ mod tests {
             lines: [price(6.9, "exalted"), price(1.3, "divine"), Tag::Unpriced, Tag::Unread, Tag::Waiting, price(1234.0, "exalted"),
                 Tag::Price { amount: 8.3, currency: "exalted", count: 10, doubtful: true, best: false },
                 Tag::Price { amount: 18.5, currency: "divine", count: 2, doubtful: false, best: true }]
-                .into_iter().enumerate().map(|(index, tag)| ((226.0 + 62.1 * index as f32) * scale, tag)).collect(),
+                .into_iter().enumerate().map(|(index, tag)| Line { middle: (226.0 + 62.1 * index as f32) * scale, tag, rune: None, advice: None }).collect(),
             head: "09:42 시세 · 3분 전".into(),
+            advice: Vec::new(),
             late: false,
         };
         let mut brush = Brush::new();
@@ -203,6 +277,25 @@ mod tests {
             // The tags must not cover the names, which are looked at again and again.
             let names_end = (700.0 * scale) as i32 - drawn.corner[0];
             assert!(drawn.parts[..8].iter().all(|part| part[0] > names_end));
+            // The longest texts that there are.
+            let mut tags = tags(scale);
+            for (index, line) in tags.lines.iter_mut().enumerate() {
+                line.rune = crate::runes::about(13 + index, true);
+                line.rune.as_mut().unwrap().effect = "reflects curses, shock and chill";
+                line.advice = Some("take the reward");
+            }
+            let title = crate::combinations::tests::longest_title();
+            tags.advice = vec![
+                format!("Choose: {title} — no rune is worth carrying on"),
+                format!("Opulent Rune does not stack · if you have it, or at the last remnant → {title}"),
+            ];
+            let drawn = brush.draw(&tags);
+            assert_eq!(drawn.parts.len(), 18);
+            for [left, top, right, bottom] in &drawn.parts {
+                assert!(*left >= 0 && *top >= 0 && *right <= drawn.size[0] as i32 && *bottom <= drawn.size[1] as i32, "{left} {top} {right} {bottom} {:?}", drawn.size);
+            }
+            // The runes must not cover the prices.
+            assert!(drawn.parts[..16].chunks_exact(2).all(|parts| parts[0][2] <= parts[1][0]), "{:?}", drawn.parts);
         }
     }
 }

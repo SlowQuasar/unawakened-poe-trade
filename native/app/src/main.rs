@@ -9,6 +9,7 @@ mod data;
 mod expedition;
 mod filters;
 mod font;
+mod gems;
 mod keys;
 mod login;
 mod notice;
@@ -17,6 +18,7 @@ mod platform;
 mod poe1;
 mod quotes;
 mod raster;
+mod runes;
 mod settings;
 mod settings_ui;
 #[cfg(test)]

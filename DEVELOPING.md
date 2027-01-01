@@ -43,6 +43,17 @@ node --test src/stats/*.test.mjs src/poe2/*.test.mjs
 The result is in `out/staging`. When the tests pass, copy it to `native/data/poe1`. Corrections belong in
 `src/stats/fixes.mjs`, not in the data, or the next run loses them.
 
+# How to make the PoE2 data
+
+```shell
+cd tools/data-generator
+node src/poe2/build.mjs "C:\Daum Games\Path of Exile2\Content.ggpk"
+python src/poe2/runes.py
+```
+
+The result goes straight to `native/data/poe2`. The second command makes the pictures of the expedition runes and
+needs Python with Pillow.
+
 # How to release
 
 1. Set the version in `native/app/Cargo.toml` to `<year>.<month>.<number>`.

@@ -56,6 +56,6 @@ export async function openTables(path = 'C:\\Daum Games\\Path of Exile\\Content.
       evidence[path] = { sha256: sha(bytes) };
       return new TextDecoder(bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le' : 'utf-8').decode(bytes);
     }
-    return { table, text, ggpk, evidence, schemaSha256: sha(schemaBytes) };
+    return { table, text, file: path => loader.getFileContents(path), ggpk, evidence, schemaSha256: sha(schemaBytes) };
   } catch (error) { await ggpk.close(); throw error; }
 }

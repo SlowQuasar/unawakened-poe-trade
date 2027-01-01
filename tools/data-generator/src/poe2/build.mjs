@@ -42,9 +42,30 @@ try {
 
   // What the runes of an expedition can be combined into, for reading the list on the screen.
   const recipes = { en: await db.table('Expedition2Recipes'), ko: await db.table('Expedition2Recipes', 'ko') };
+  const runes = await db.table('Expedition2Runes');
+  // Two of them look alike. runes.py makes native/data/poe2/runes.png of the pictures.
+  const pictures = [...new Set(runes.map(rune => rune.TomeArt))];
+  await mkdir(`${root}tools/data-generator/out/runes`, { recursive: true });
+  for (const [i, picture] of pictures.entries()) {
+    const path = picture.toLowerCase().replace('art/', 'art/textures/interface/2d/').replace('/tome/', '/tome/4k/');
+    await writeFile(`${root}tools/data-generator/out/runes/${i}.dds`, await db.file(`${path}.dds`));
+  }
+  const effects = await db.table('ArchnemesisMods');
+  const mods = { en: tables.en.Mods, ko: await db.table('Mods', 'ko') };
+  const named = pictures.map(picture => {
+    const rune = runes.find(rune => rune.TomeArt === picture);
+    // "<<ExpedRuneFire>><rgb(219,217,206)>{Fire Rune}", and below it what the rune does.
+    const name = lang => /^<<\w+>><rgb\([\d,]+\)>\{([^}]+)\}/.exec(mods[lang][effects[rune.ArchnemesisMod].Mod].Name)[1];
+    return JSON.stringify({ id: rune.Id, en: name('en'), ko: name('ko') });
+  });
+  await writeFile(`${root}native/data/poe2/runes.ndjson`, named.join('\n') + '\n');
   const combinations = new Set(recipes.en.map((recipe, i) => {
     const name = lang => (tables[lang].BaseItemTypes[recipe.Reward]?.Name ?? recipes[lang][i].Description).replace(/\[[^\]|]*\|([^\]]*)\]/g, '$1');
-    return JSON.stringify({ en: name('en'), ko: name('ko'), slots: recipe.RuneCountRequired, count: recipe.RewardCount });
+    // Only the trade site has prices of skill gems, and needs their level. 0: the game does not name one.
+    const kind = tables.en.ItemClassCategories[tables.en.ItemClasses[tables.en.BaseItemTypes[recipe.Reward]?.ItemClass]?.ItemClassCategory]?.Id;
+    const gem = ['Active Skill Gem', 'Support Skill Gem', 'MetaSkillGem'].includes(kind) ? { gem: recipe.RewardGemLevel } : {};
+    return JSON.stringify({ en: name('en'), ko: name('ko'), slots: recipe.RuneCountRequired, count: recipe.RewardCount, ...gem,
+      runes: recipe.Runes.map(rune => pictures.indexOf(runes[rune].TomeArt)) });
   }));
   await writeFile(`${root}native/data/poe2/combinations.ndjson`, [...combinations].join('\n') + '\n');
   console.log('combinations', combinations.size);

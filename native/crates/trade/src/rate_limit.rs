@@ -92,6 +92,19 @@ impl Budget {
         }
         delay
     }
+    /// Whether a request now still leaves enough for the user's own searches: a quarter of the long windows
+    /// if the user is `looking` at what it is for, or else half of them.
+    fn has_room(&mut self, now: Instant, looking: bool) -> bool {
+        self.wait(now).is_zero() && self.windows.iter().all(|w| {
+            let share = match w.max {
+                ..=2 => w.max,
+                max if w.width < Duration::from_secs(30) => max - 2,
+                max if looking => max - max.div_ceil(4),
+                max => max / 2,
+            };
+            w.sent.len() < share
+        })
+    }
     fn update(&mut self, now: Instant, status: u16, headers: &HeaderMap) -> Duration {
         let header = |key: &str| headers.get(key).and_then(|v| v.to_str().ok()).unwrap_or("");
         let mut names = header("x-rate-limit-rules").to_ascii_lowercase();
@@ -198,6 +211,12 @@ impl Limits {
             drop(budgets);
             clock.sleep(delay);
         }
+    }
+    /// For searches that can wait, see `Budget::has_room`.
+    pub(crate) fn has_room(&self, clock: &impl Clock, looking: bool) -> bool {
+        let mut budgets = self.0.lock().unwrap();
+        let now = clock.now();
+        [Endpoint::Search, Endpoint::Fetch].into_iter().all(|endpoint| budgets[endpoint as usize].has_room(now, looking))
     }
     pub(crate) fn update(
         &self,
@@ -323,6 +342,41 @@ mod tests {
         l.reserve(Fetch, &c).unwrap();
         l.update(Fetch, 200, &headers("1:10:60", "1:10:0"), &c);
         blocked(&l, &c, 12000);
+    }
+    #[test]
+    fn what_can_wait_leaves_room() {
+        let l = Limits::default();
+        let c = Fake::new();
+        // Nothing is known about the limit, so one request finds out.
+        assert!(l.has_room(&c, false));
+        l.reserve(Search, &c).unwrap();
+        assert!(!l.has_room(&c, false));
+        l.update(Search, 200, &headers("5:10:60,12:300:60", "1:10:0,1:300:0"), &c);
+        for _ in 0..2 {
+            assert!(l.has_room(&c, false));
+            l.reserve(Search, &c).unwrap();
+        }
+        // Three of five, and the user can still search twice.
+        assert!(!l.has_room(&c, false));
+        l.reserve(Search, &c).unwrap();
+        l.reserve(Search, &c).unwrap();
+        c.sleep(Duration::from_secs(12));
+        assert!(l.has_room(&c, false));
+        l.reserve(Search, &c).unwrap();
+        // Half of what the long limit allows. What the user looks at may use three quarters.
+        c.sleep(Duration::from_secs(12));
+        assert!(!l.has_room(&c, false));
+        for _ in 0..3 {
+            assert!(l.has_room(&c, true));
+            l.reserve(Search, &c).unwrap();
+            c.sleep(Duration::from_secs(12));
+        }
+        assert!(!l.has_room(&c, true));
+        // The listings have a limit of their own.
+        c.sleep(Duration::from_secs(302));
+        assert!(l.has_room(&c, false));
+        l.update(Fetch, 200, &headers("6:60:60", "3:60:0"), &c);
+        assert!(!l.has_room(&c, false));
     }
     #[test]
     fn last_slot() {

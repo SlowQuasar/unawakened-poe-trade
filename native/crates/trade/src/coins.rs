@@ -118,6 +118,17 @@ impl Coins {
         })
     }
 
+    /// How many divine orbs one of this currency is worth, by the name that the trade site gives it.
+    pub fn worth(&self, tag: &str) -> Option<f64> {
+        let rates = self.lists.values().filter(|list| list.exalted > 0.0 && list.chaos > 0.0).max_by_key(|list| list.time)?;
+        match tag {
+            "divine" => Some(1.0),
+            "exalted" => Some(1.0 / rates.exalted),
+            "chaos" => Some(1.0 / rates.chaos),
+            _ => self.lists.values().flat_map(|list| list.coins.values()).find(|coin| coin.tag == tag).map(|coin| coin.divine),
+        }
+    }
+
     /// The lists to fetch for this item: its own if that is older than `age` seconds. An unknown item
     /// can be in any of them.
     pub fn outdated(&self, name: &str, now: u64, age: u64) -> Vec<&'static str> {
@@ -236,6 +247,9 @@ mod tests {
         assert!(price.doubtful() && price.traded.is_some_and(|traded| (traded - 20.0).abs() < 1e-9));
         assert!(!CoinPrice { traded: Some(400.0), ..price.clone() }.doubtful() && !CoinPrice { traded: None, ..price }.doubtful());
         assert_eq!(coins.price("X"), None);
+        assert_eq!([coins.worth("divine"), coins.worth("omen-of-bartering"), coins.worth("x")], [Some(1.0), Some(0.025), None]);
+        assert!((coins.worth("exalted").unwrap() - 1.0 / 368.0).abs() < 1e-9 && (coins.worth("chaos").unwrap() - 0.0625).abs() < 1e-9);
+        assert_eq!(Coins::new("Test").worth("divine"), None);
         // The same prices when the site counts in exalted orbs.
         let other = LIST.replace(r#""divine","rates":{"exalted":368.0,"chaos":16.0}"#, r#""exalted","rates":{"divine":0.0027173913,"chaos":0.0434782609}"#);
         let other = other.replace("0.025", "9.2");

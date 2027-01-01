@@ -1,324 +1,324 @@
-{"en":"Krillson's Bay Key","ko":"크릴슨의 만 열쇠","slots":10,"count":1}
-{"en":"Orb of Augmentation","ko":"확장의 오브","slots":2,"count":1}
-{"en":"Orb of Transmutation","ko":"진화의 오브","slots":2,"count":1}
-{"en":"Uncut Skill Gem","ko":"미가공 스킬 젬","slots":2,"count":1}
-{"en":"Uncut Support Gem","ko":"미가공 보조 젬","slots":2,"count":1}
-{"en":"Artificer's Orb","ko":"숙련공의 오브","slots":2,"count":1}
-{"en":"Exalted Orb","ko":"엑잘티드 오브","slots":2,"count":1}
-{"en":"Armourer's Scrap","ko":"방어구 장인의 고철","slots":2,"count":2}
-{"en":"Arcanist's Etcher","ko":"신비학자의 식각기","slots":2,"count":2}
-{"en":"Regal Orb","ko":"제왕의 오브","slots":2,"count":1}
-{"en":"Blacksmith's Whetstone","ko":"대장장이의 숫돌","slots":2,"count":2}
-{"en":"Lesser Vision Rune","ko":"하위 환영 룬","slots":2,"count":1}
-{"en":"Lesser Glacial Rune","ko":"하위 빙하 룬","slots":2,"count":1}
-{"en":"Lesser Adept Rune","ko":"하위 숙달 룬","slots":2,"count":1}
-{"en":"Lesser Iron Rune","ko":"하위 철 룬","slots":2,"count":1}
-{"en":"Lesser Desert Rune","ko":"하위 사막 룬","slots":2,"count":1}
-{"en":"Lesser Resolve Rune","ko":"하위 투지 룬","slots":2,"count":1}
-{"en":"Lesser Rebirth Rune","ko":"하위 부활 룬","slots":2,"count":1}
-{"en":"Lesser Storm Rune","ko":"하위 폭풍 룬","slots":2,"count":1}
-{"en":"Lesser Inspiration Rune","ko":"하위 영감 룬","slots":2,"count":1}
-{"en":"Lesser Robust Rune","ko":"하위 왕성 룬","slots":2,"count":1}
-{"en":"Lesser Stone Rune","ko":"하위 돌 룬","slots":2,"count":1}
-{"en":"Lesser Body Rune","ko":"하위 육신 룬","slots":2,"count":1}
-{"en":"Lesser Mind Rune","ko":"하위 정신 룬","slots":2,"count":1}
-{"en":"Lesser Ward Rune","ko":"하위 수호 룬","slots":2,"count":1}
-{"en":"Lesser Charging Rune","ko":"하위 충전 룬","slots":2,"count":1}
-{"en":"Vision Rune","ko":"환영 룬","slots":2,"count":1}
-{"en":"Glacial Rune","ko":"빙하 룬","slots":2,"count":1}
-{"en":"Adept Rune","ko":"숙달 룬","slots":2,"count":1}
-{"en":"Iron Rune","ko":"철 룬","slots":2,"count":1}
-{"en":"Desert Rune","ko":"사막 룬","slots":2,"count":1}
-{"en":"Resolve Rune","ko":"투지 룬","slots":2,"count":1}
-{"en":"Body Rune","ko":"육신 룬","slots":2,"count":1}
-{"en":"Rebirth Rune","ko":"부활 룬","slots":2,"count":1}
-{"en":"Storm Rune","ko":"폭풍 룬","slots":2,"count":1}
-{"en":"Mind Rune","ko":"정신 룬","slots":2,"count":1}
-{"en":"Inspiration Rune","ko":"영감 룬","slots":2,"count":1}
-{"en":"Robust Rune","ko":"왕성한 룬","slots":2,"count":1}
-{"en":"Stone Rune","ko":"돌 룬","slots":2,"count":1}
-{"en":"Ward Rune","ko":"수호 룬","slots":2,"count":1}
-{"en":"Artificer's Orb","ko":"숙련공의 오브","slots":2,"count":2}
-{"en":"Orb of Augmentation","ko":"확장의 오브","slots":2,"count":2}
-{"en":"Orb of Transmutation","ko":"진화의 오브","slots":2,"count":2}
-{"en":"Runic Alloy","ko":"룬 합금","slots":2,"count":1}
-{"en":"Uncut Spirit Gem","ko":"미가공 정신력 젬","slots":2,"count":1}
-{"en":"Glassblower's Bauble","ko":"유리직공의 방울","slots":2,"count":1}
-{"en":"Gemcutter's Prism","ko":"세공사의 프리즘","slots":2,"count":1}
-{"en":"Regal Orb","ko":"제왕의 오브","slots":2,"count":2}
-{"en":"Armourer's Scrap","ko":"방어구 장인의 고철","slots":2,"count":4}
-{"en":"Arcanist's Etcher","ko":"신비학자의 식각기","slots":2,"count":4}
-{"en":"Blacksmith's Whetstone","ko":"대장장이의 숫돌","slots":2,"count":4}
-{"en":"Charging Rune","ko":"충전 룬","slots":3,"count":1}
-{"en":"Greater Vision Rune","ko":"상위 환영 룬","slots":3,"count":1}
-{"en":"Greater Glacial Rune","ko":"상위 빙하 룬","slots":3,"count":1}
-{"en":"Greater Adept Rune","ko":"상위 숙달 룬","slots":3,"count":1}
-{"en":"Greater Iron Rune","ko":"상위 철 룬","slots":3,"count":1}
-{"en":"Greater Desert Rune","ko":"상위 사막 룬","slots":3,"count":1}
-{"en":"Greater Resolve Rune","ko":"상위 투지 룬","slots":3,"count":1}
-{"en":"Greater Body Rune","ko":"상위 육신 룬","slots":3,"count":1}
-{"en":"Greater Rebirth Rune","ko":"상위 부활 룬","slots":3,"count":1}
-{"en":"Greater Storm Rune","ko":"상위 폭풍 룬","slots":3,"count":1}
-{"en":"Greater Mind Rune","ko":"상위 정신 룬","slots":3,"count":1}
-{"en":"Greater Inspiration Rune","ko":"상위 영감 룬","slots":3,"count":1}
-{"en":"Greater Robust Rune","ko":"상위 왕성 룬","slots":3,"count":1}
-{"en":"Greater Stone Rune","ko":"상위 돌 룬","slots":3,"count":1}
-{"en":"Greater Ward Rune","ko":"상위 수호 룬","slots":3,"count":1}
-{"en":"Greater Charging Rune","ko":"상위 충전 룬","slots":3,"count":1}
-{"en":"Unique Body Armour","ko":"고유 갑옷","slots":3,"count":1}
-{"en":"Unique Boots","ko":"고유 장화","slots":3,"count":1}
-{"en":"Unique Gloves","ko":"고유 장갑","slots":3,"count":1}
-{"en":"Unique Helmet","ko":"고유 투구","slots":3,"count":1}
-{"en":"Artificer's Orb","ko":"숙련공의 오브","slots":3,"count":3}
-{"en":"Exalted Orb","ko":"엑잘티드 오브","slots":3,"count":2}
-{"en":"Chaos Orb","ko":"카오스 오브","slots":3,"count":1}
-{"en":"Regal Orb","ko":"제왕의 오브","slots":3,"count":3}
-{"en":"Runic Alloy","ko":"룬 합금","slots":3,"count":2}
-{"en":"Adaptive Alloy","ko":"적응형 합금","slots":3,"count":1}
-{"en":"Lesser Jeweller's Orb","ko":"하위 쥬얼러 오브","slots":3,"count":1}
-{"en":"Armourer's Scrap","ko":"방어구 장인의 고철","slots":3,"count":6}
-{"en":"Arcanist's Etcher","ko":"신비학자의 식각기","slots":3,"count":6}
-{"en":"Protective Alloy","ko":"보호의 합금","slots":3,"count":1}
-{"en":"Blacksmith's Whetstone","ko":"대장장이의 숫돌","slots":3,"count":6}
-{"en":"Greater Orb of Augmentation","ko":"상위 확장의 오브","slots":3,"count":1}
-{"en":"Glassblower's Bauble","ko":"유리직공의 방울","slots":3,"count":2}
-{"en":"Greater Orb of Transmutation","ko":"상위 진화의 오브","slots":3,"count":1}
-{"en":"Expansive Alloy","ko":"팽창하는 합금","slots":3,"count":1}
-{"en":"Detonate Living","ko":"생체 폭발","slots":3,"count":1}
-{"en":"Eternal March","ko":"영원한 행진","slots":3,"count":1}
-{"en":"Fragments Of The Past","ko":"과거의 조각","slots":3,"count":1}
-{"en":"Frostflame Nova","ko":"서리불꽃 폭발","slots":3,"count":1}
-{"en":"Repulsion","ko":"반발","slots":3,"count":1}
-{"en":"Conductive Runes","ko":"전도성 룬","slots":3,"count":1}
-{"en":"Concussive Runes","ko":"뇌진탕 룬","slots":3,"count":1}
-{"en":"Bitter Dead","ko":"원통한 망자","slots":3,"count":1}
-{"en":"Grim Pillars","ko":"으스스한 기둥","slots":3,"count":1}
-{"en":"Remnants of Kalguur","ko":"칼구르의 잔류물","slots":3,"count":1}
-{"en":"Powered by Verisium","ko":"베리시움 동력 공급","slots":3,"count":1}
-{"en":"Verisium Manifestations","ko":"베리시움 현신","slots":3,"count":1}
-{"en":"Runeforged Blades","ko":"룬벼림 칼날","slots":3,"count":1}
-{"en":"Scouring Flame","ko":"정제의 불길","slots":3,"count":1}
-{"en":"Animus Splinters","ko":"아니무스 파편","slots":3,"count":1}
-{"en":"Explosive Transmutation","ko":"폭발성 변형","slots":3,"count":1}
-{"en":"Hollow Shell","ko":"공허의 껍데기","slots":3,"count":1}
-{"en":"Voltaic Barrier","ko":"전도성 방어막","slots":3,"count":1}
-{"en":"Wardbound Minions","ko":"수호결속 소환수","slots":3,"count":1}
-{"en":"Fist Of Kalguur","ko":"칼구르의 주먹","slots":3,"count":1}
-{"en":"Runic Extraction","ko":"룬의 추출","slots":3,"count":1}
-{"en":"Runic Infusion","ko":"룬 주입","slots":3,"count":1}
-{"en":"Rain of Blades","ko":"칼날의 비","slots":3,"count":1}
-{"en":"Gemcutter's Prism","ko":"세공사의 프리즘","slots":3,"count":2}
-{"en":"Verisium Pile","ko":"베리시움 더미","slots":3,"count":1}
-{"en":"Warding Rune of Reinforcement","ko":"보강의 수호하는 룬","slots":3,"count":1}
-{"en":"Warding Rune of Protection","ko":"보호의 수호하는 룬","slots":3,"count":1}
-{"en":"Warding Rune of Disintegration","ko":"분해의 수호하는 룬","slots":3,"count":1}
-{"en":"Warding Rune of Desperation","ko":"필사의 수호하는 룬","slots":3,"count":1}
-{"en":"Warding Rune of Courage","ko":"용기의 수호하는 룬","slots":3,"count":1}
-{"en":"Warding Rune of Nourishment","ko":"자양분의 수호하는 룬","slots":3,"count":1}
-{"en":"Orb of Alchemy","ko":"연금술의 오브","slots":3,"count":1}
-{"en":"Animus Exchange","ko":"아니무스 교환","slots":4,"count":1}
-{"en":"Leylines","ko":"지맥","slots":4,"count":1}
-{"en":"Runic Reprieve","ko":"룬의 유예","slots":4,"count":1}
-{"en":"Triskelion Cascade","ko":"트리스켈리온의 폭포","slots":4,"count":1}
-{"en":"Skyfall","ko":"하늘 붕괴","slots":4,"count":1}
-{"en":"Healing Runes","ko":"치유 룬","slots":4,"count":1}
-{"en":"Unique Bow","ko":"고유 활","slots":4,"count":1}
-{"en":"Unique Crossbow","ko":"고유 석궁","slots":4,"count":1}
-{"en":"Unique Focus","ko":"고유 집중구","slots":4,"count":1}
-{"en":"Unique One Hand Mace","ko":"고유 한손 철퇴","slots":4,"count":1}
-{"en":"Unique Quarterstaff","ko":"고유 육척봉","slots":4,"count":1}
-{"en":"Unique Quiver","ko":"고유 화살통","slots":4,"count":1}
-{"en":"Unique Sceptre","ko":"고유 셉터","slots":4,"count":1}
-{"en":"Unique Shield","ko":"고유 방패","slots":4,"count":1}
-{"en":"Unique Spear","ko":"고유 창","slots":4,"count":1}
-{"en":"Unique Staff","ko":"고유 지팡이","slots":4,"count":1}
-{"en":"Unique Talisman","ko":"고유 부적","slots":4,"count":1}
-{"en":"Unique Two Hand Mace","ko":"고유 양손 철퇴","slots":4,"count":1}
-{"en":"Unique Wand","ko":"고유 마법봉","slots":4,"count":1}
-{"en":"Unique Sword","ko":"고유 검","slots":4,"count":1}
-{"en":"Exalted Orb","ko":"엑잘티드 오브","slots":4,"count":3}
-{"en":"Glassblower's Bauble","ko":"유리직공의 방울","slots":4,"count":3}
-{"en":"Gemcutter's Prism","ko":"세공사의 프리즘","slots":4,"count":3}
-{"en":"Warding Rune of Stability","ko":"안정성의 수호하는 룬","slots":4,"count":1}
-{"en":"Warding Rune of Glancing","ko":"튕김의 수호하는 룬","slots":4,"count":1}
-{"en":"Warding Rune of Heart","ko":"심장의 수호하는 룬","slots":4,"count":1}
-{"en":"Warding Rune of Annihilation","ko":"전멸의 수호하는 룬","slots":4,"count":1}
-{"en":"Warding Rune of Salvaging","ko":"분해의 수호하는 룬","slots":4,"count":1}
-{"en":"Warding Rune of Symbiosis","ko":"공생의 수호하는 룬","slots":4,"count":1}
-{"en":"Orb of Alchemy","ko":"연금술의 오브","slots":4,"count":3}
-{"en":"Chaos Orb","ko":"카오스 오브","slots":4,"count":2}
-{"en":"Cyclonic Alloy","ko":"회오리바람 합금","slots":4,"count":1}
-{"en":"Greater Jeweller's Orb","ko":"상위 쥬얼러 오브","slots":4,"count":1}
-{"en":"Swift Alloy","ko":"재빠른 합금","slots":4,"count":1}
-{"en":"Unique Jewellery","ko":"고유 장신구","slots":4,"count":1}
-{"en":"Rune of Vitality","ko":"활력의 룬","slots":4,"count":1}
-{"en":"Rune of the Hunt","ko":"사냥의 룬","slots":4,"count":1}
-{"en":"Rune of Liberation","ko":"해방의 룬","slots":4,"count":1}
-{"en":"Rune of Culmination","ko":"고조의 룬","slots":4,"count":1}
-{"en":"Rune of Renown","ko":"명성의 룬","slots":4,"count":1}
-{"en":"Rune of Accumulation","ko":"축적의 룬","slots":4,"count":1}
-{"en":"Rune of Foundations","ko":"기초의 룬","slots":4,"count":1}
-{"en":"Rune of the Prism","ko":"분광기의 룬","slots":4,"count":1}
-{"en":"Rune of the Blossom","ko":"만개의 룬","slots":4,"count":1}
-{"en":"Rune of Consistency","ko":"일관성의 룬","slots":4,"count":1}
-{"en":"Rune of Reach","ko":"범위의 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Splinters","ko":"파편의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of the Horde","ko":"떼의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Animosity","ko":"적대감의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Detonation","ko":"기폭의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Retaliation","ko":"보복의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Dueling","ko":"결투의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Extraction","ko":"추출의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Blades","ko":"칼날의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Mechanism","ko":"기계 장치의 고대 룬","slots":4,"count":1}
-{"en":"Rune of Vital Flame","ko":"활력 불길의 룬","slots":4,"count":1}
-{"en":"Rune of Confrontation","ko":"대적의 룬","slots":4,"count":1}
-{"en":"Ancient Rune of the Titan","ko":"거신의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Shattering","ko":"산산조각의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Prowess","ko":"기량의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Control","ko":"통제의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Discovery","ko":"발견의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Decay","ko":"부패의 고대 룬","slots":4,"count":1}
-{"en":"Ancient Rune of Witchcraft","ko":"마술의 고대 룬","slots":4,"count":1}
-{"en":"Unique Amulet","ko":"고유 목걸이","slots":4,"count":1}
-{"en":"Unique Belt","ko":"고유 허리띠","slots":4,"count":1}
-{"en":"Unique Ring","ko":"고유 반지","slots":4,"count":1}
-{"en":"Greater Regal Orb","ko":"상위 제왕의 오브","slots":4,"count":1}
-{"en":"Greater Exalted Orb","ko":"상위 엑잘티드 오브","slots":4,"count":1}
-{"en":"Greater Chaos Orb","ko":"상위 카오스 오브","slots":4,"count":1}
-{"en":"Divine Orb","ko":"신성한 오브","slots":4,"count":1}
-{"en":"Uncut Spirit Gem (Level 19)","ko":"미가공 정신력 젬 (19레벨)","slots":5,"count":1}
-{"en":"Uncut Skill Gem (Level 19)","ko":"미가공 스킬 젬 (19레벨)","slots":5,"count":1}
-{"en":"5x Random Currency","ko":"무작위 화폐 5개","slots":5,"count":1}
-{"en":"Warding Rune of Armature","ko":"골조의 수호하는 룬","slots":5,"count":1}
-{"en":"Warding Rune of Obsession","ko":"집착의 수호하는 룬","slots":5,"count":1}
-{"en":"Warding Rune of Equinox","ko":"지점의 수호하는 룬","slots":5,"count":1}
-{"en":"Warding Rune of Bodyguards","ko":"호위병의 수호하는 룬","slots":5,"count":1}
-{"en":"Warding Rune of Hollowing","ko":"공동화의 수호하는 룬","slots":5,"count":1}
-{"en":"Greater Orb of Augmentation","ko":"상위 확장의 오브","slots":5,"count":3}
-{"en":"Greater Orb of Transmutation","ko":"상위 진화의 오브","slots":5,"count":3}
-{"en":"Detonate Living","ko":"생체 폭발","slots":5,"count":1}
-{"en":"Eternal March","ko":"영원한 행진","slots":5,"count":1}
-{"en":"Fragments Of The Past","ko":"과거의 조각","slots":5,"count":1}
-{"en":"Frostflame Nova","ko":"서리불꽃 폭발","slots":5,"count":1}
-{"en":"Repulsion","ko":"반발","slots":5,"count":1}
-{"en":"Conductive Runes","ko":"전도성 룬","slots":5,"count":1}
-{"en":"Bitter Dead","ko":"원통한 망자","slots":5,"count":1}
-{"en":"Grim Pillars","ko":"으스스한 기둥","slots":5,"count":1}
-{"en":"Remnants of Kalguur","ko":"칼구르의 잔류물","slots":5,"count":1}
-{"en":"Powered by Verisium","ko":"베리시움 동력 공급","slots":5,"count":1}
-{"en":"Verisium Manifestations","ko":"베리시움 현신","slots":5,"count":1}
-{"en":"Orb of Chance","ko":"기회의 오브","slots":5,"count":1}
-{"en":"Rare Unique Item","ko":"희귀한 고유 아이템","slots":5,"count":1}
-{"en":"Perfect Jeweller's Orb","ko":"완벽한 쥬얼러 오브","slots":5,"count":1}
-{"en":"Prismatic Alloy","ko":"분광 합금","slots":5,"count":1}
-{"en":"Masterwork Rune","ko":"일품 룬","slots":5,"count":1}
-{"en":"Mystic Alloy","ko":"신비한 합금","slots":5,"count":1}
-{"en":"Chaos Orb","ko":"카오스 오브","slots":5,"count":3}
-{"en":"Craiceann's Rune of Warding","ko":"크라칸의 수호의 룬","slots":5,"count":1}
-{"en":"Saqawal's Rune of Erosion","ko":"사카왈의 침식의 룬","slots":5,"count":1}
-{"en":"Farrul's Rune of the Hunt","ko":"페룰의 사냥의 룬","slots":5,"count":1}
-{"en":"Craiceann's Rune of Recovery","ko":"크라칸의 회복의 룬","slots":5,"count":1}
-{"en":"Fenumus' Rune of Spinning","ko":"페누무스의 회전의 룬","slots":5,"count":1}
-{"en":"Fenumus' Rune of Draining","ko":"페누무스의 고갈의 룬","slots":5,"count":1}
-{"en":"Thane Myrk's Rune of Summer","ko":"테인 머크의 여름의 룬","slots":5,"count":1}
-{"en":"Lady Hestra's Rune of Winter","ko":"헤스트라 부인의 겨울의 룬","slots":5,"count":1}
-{"en":"Thane Leld's Rune of Spring","ko":"테인 렐드의 봄의 룬","slots":5,"count":1}
-{"en":"The Greatwolf's Rune of Claws","ko":"위대한 늑대의 발톱의 룬","slots":5,"count":1}
-{"en":"The Greatwolf's Rune of Willpower","ko":"위대한 늑대의 의지의 룬","slots":5,"count":1}
-{"en":"Saqawal's Rune of the Sky","ko":"사카왈의 하늘의 룬","slots":5,"count":1}
-{"en":"Fenumus' Rune of Agony","ko":"페누무스의 괴로움의 룬","slots":5,"count":1}
-{"en":"Farrul's Rune of Grace","ko":"페룰의 은총의 룬","slots":5,"count":1}
-{"en":"Perfect Orb of Augmentation","ko":"완벽한 확장의 오브","slots":5,"count":1}
-{"en":"Perfect Orb of Transmutation","ko":"완벽한 진화의 오브","slots":5,"count":1}
-{"en":"Thane Grannell's Rune of Mastery","ko":"테인 그라넬의 숙련의 룬","slots":5,"count":1}
-{"en":"Saqawal's Rune of Memory","ko":"사카왈의 기억의 룬","slots":5,"count":1}
-{"en":"Courtesan Mannan's Rune of Cruelty","ko":"매춘부 마난의 잔혹의 룬","slots":5,"count":1}
-{"en":"Thane Girt's Rune of Wildness","ko":"테인 거트의 야생의 룬","slots":5,"count":1}
-{"en":"Divine Orb","ko":"신성한 오브","slots":5,"count":2}
-{"en":"Animus Exchange","ko":"아니무스 교환","slots":6,"count":1}
-{"en":"Leylines","ko":"지맥","slots":6,"count":1}
-{"en":"Runic Reprieve","ko":"룬의 유예","slots":6,"count":1}
-{"en":"Triskelion Cascade","ko":"트리스켈리온의 폭포","slots":6,"count":1}
-{"en":"Skyfall","ko":"하늘 붕괴","slots":6,"count":1}
-{"en":"Greater Exalted Orb","ko":"상위 엑잘티드 오브","slots":6,"count":3}
-{"en":"Greater Chaos Orb","ko":"상위 카오스 오브","slots":6,"count":3}
-{"en":"Greater Regal Orb","ko":"상위 제왕의 오브","slots":6,"count":3}
-{"en":"Medved's Saga","ko":"메드베드의 영웅담","slots":6,"count":1}
-{"en":"Uhtred's Saga","ko":"우트레드의 영웅담","slots":6,"count":1}
-{"en":"Vorana's Saga","ko":"보라나의 영웅담","slots":6,"count":1}
-{"en":"Olroth's Saga","ko":"올로스의 영웅담","slots":6,"count":1}
-{"en":"Animus Splinters","ko":"아니무스 파편","slots":6,"count":1}
-{"en":"Explosive Transmutation","ko":"폭발성 변형","slots":6,"count":1}
-{"en":"Hollow Shell","ko":"공허의 껍데기","slots":6,"count":1}
-{"en":"Voltaic Barrier","ko":"전도성 방어막","slots":6,"count":1}
-{"en":"Wardbound Minions","ko":"수호결속 소환수","slots":6,"count":1}
-{"en":"Rain of Blades","ko":"칼날의 비","slots":6,"count":1}
-{"en":"Chilling Flux","ko":"오싹한 유동체","slots":6,"count":1}
-{"en":"Blazing Flux","ko":"맹렬한 유동체","slots":6,"count":1}
-{"en":"Crackling Flux","ko":"치직대는 유동체","slots":6,"count":1}
-{"en":"Countess Seske's Rune of Archery","ko":"세스케 백작 부인의 궁술의 룬","slots":6,"count":1}
-{"en":"Hedgewitch Assandra's Rune of Wisdom","ko":"산울마녀 아산드라의 지혜의 룬","slots":6,"count":1}
-{"en":"Farrul's Rune of the Chase","ko":"페룰의 추격의 룬","slots":6,"count":1}
-{"en":"Perfect Exalted Orb","ko":"완벽한 엑잘티드 오브","slots":6,"count":1}
-{"en":"Void Flux","ko":"공허 유동체","slots":6,"count":1}
-{"en":"Uncut Spirit Gem (Level 20)","ko":"미가공 정신력 젬 (20레벨)","slots":6,"count":1}
-{"en":"Uncut Skill Gem (Level 20)","ko":"미가공 스킬 젬 (20레벨)","slots":6,"count":1}
-{"en":"Divine Orb","ko":"신성한 오브","slots":6,"count":3}
-{"en":"Perfect Chaos Orb","ko":"완벽한 카오스 오브","slots":6,"count":1}
-{"en":"Sovereign Alloy","ko":"군왕의 합금","slots":6,"count":1}
-{"en":"Orb of Chance","ko":"기회의 오브","slots":6,"count":2}
-{"en":"Orb of Annulment","ko":"소멸의 오브","slots":6,"count":1}
-{"en":"Chaos Orb","ko":"카오스 오브","slots":7,"count":10}
-{"en":"Aldur's Saga","ko":"알두르의 영웅담","slots":7,"count":1}
-{"en":"Orb of Annulment","ko":"소멸의 오브","slots":7,"count":2}
-{"en":"Celestial Alloy","ko":"천공의 합금","slots":7,"count":1}
-{"en":"Transcendent Alloy","ko":"초월의 합금","slots":7,"count":1}
-{"en":"Breath of Aldur","ko":"알두르의 숨결","slots":7,"count":1}
-{"en":"Passion of Aldur","ko":"알두르의 열정","slots":7,"count":1}
-{"en":"Ire of Aldur","ko":"알두르의 노여움","slots":7,"count":1}
-{"en":"Astrid's Creativity","ko":"아스트리드의 창의성","slots":7,"count":1}
-{"en":"Betrayal of Aldur","ko":"알두르의 배신","slots":7,"count":1}
-{"en":"Cadigan's Epiphany","ko":"캐디건의 통찰","slots":7,"count":1}
-{"en":"The Runebinder's Alloy","ko":"룬 결속사의 합금","slots":8,"count":1}
-{"en":"The Runefather's Alloy","ko":"룬 아버지의 합금","slots":8,"count":1}
-{"en":"Vorana's Carnage","ko":"보라나의 학살","slots":8,"count":1}
-{"en":"Katla's Gloom","ko":"카틀라의 순흑","slots":8,"count":1}
-{"en":"Thrud's Might","ko":"스루드의 완력","slots":8,"count":1}
-{"en":"Kolr's Hunt","ko":"콜르의 사냥","slots":8,"count":1}
-{"en":"Medved's Tending","ko":"메드베드의 보살핌","slots":8,"count":1}
-{"en":"Uhtred's Sidereus","ko":"우트레드의 성좌","slots":8,"count":1}
-{"en":"Serle's Triumph","ko":"세를의 승리","slots":8,"count":1}
-{"en":"Perfect Orb of Augmentation","ko":"완벽한 확장의 오브","slots":8,"count":3}
-{"en":"Perfect Orb of Transmutation","ko":"완벽한 진화의 오브","slots":8,"count":3}
-{"en":"Perfect Regal Orb","ko":"완벽한 제왕의 오브","slots":8,"count":3}
-{"en":"Very Rare Unique item","ko":"아주 희귀한 고유 아이템","slots":9,"count":1}
-{"en":"Orb of Chance","ko":"기회의 오브","slots":9,"count":3}
-{"en":"Orb of Annulment","ko":"소멸의 오브","slots":9,"count":3}
-{"en":"Divine Orb","ko":"신성한 오브","slots":9,"count":10}
-{"en":"Perfect Exalted Orb","ko":"완벽한 엑잘티드 오브","slots":9,"count":3}
-{"en":"Perfect Chaos Orb","ko":"완벽한 카오스 오브","slots":9,"count":3}
-{"en":"Hinekora's Lock","ko":"히네코라의 머리카락","slots":9,"count":1}
-{"en":"Mirror of Kalandra","ko":"칼란드라의 거울","slots":9,"count":1}
-{"en":"Olroth's Boon","ko":"올로스의 은혜","slots":10,"count":1}
-{"en":"Vorana's Boon","ko":"보라나의 은혜","slots":10,"count":1}
-{"en":"Uhtred's Boon","ko":"우트레드의 은혜","slots":10,"count":1}
-{"en":"Medved's Boon","ko":"메드베드의 은혜","slots":10,"count":1}
-{"en":"Aldur's Legacy","ko":"알두르의 유산","slots":10,"count":1}
-{"en":"Perfect Flux","ko":"완벽한 유동체","slots":8,"count":1}
-{"en":"Thaumaturgic Flux (Level 5)","ko":"마석학 유동체 (5레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 6)","ko":"마석학 유동체 (6레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 7)","ko":"마석학 유동체 (7레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 8)","ko":"마석학 유동체 (8레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 9)","ko":"마석학 유동체 (9레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 10)","ko":"마석학 유동체 (10레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 11)","ko":"마석학 유동체 (11레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 12)","ko":"마석학 유동체 (12레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 13)","ko":"마석학 유동체 (13레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 14)","ko":"마석학 유동체 (14레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 15)","ko":"마석학 유동체 (15레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 16)","ko":"마석학 유동체 (16레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 17)","ko":"마석학 유동체 (17레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 18)","ko":"마석학 유동체 (18레벨)","slots":3,"count":1}
-{"en":"Thaumaturgic Flux (Level 19)","ko":"마석학 유동체 (19레벨)","slots":5,"count":1}
-{"en":"Thaumaturgic Flux (Level 20)","ko":"마석학 유동체 (20레벨)","slots":6,"count":1}
+{"en":"Krillson's Bay Key","ko":"크릴슨의 만 열쇠","slots":10,"count":1,"runes":[32,32,32,32,32,32,32,32,32,32]}
+{"en":"Orb of Augmentation","ko":"확장의 오브","slots":2,"count":1,"runes":[3,2]}
+{"en":"Orb of Transmutation","ko":"진화의 오브","slots":2,"count":1,"runes":[3,1]}
+{"en":"Uncut Skill Gem","ko":"미가공 스킬 젬","slots":2,"count":1,"runes":[4,0]}
+{"en":"Uncut Support Gem","ko":"미가공 보조 젬","slots":2,"count":1,"runes":[4,6]}
+{"en":"Artificer's Orb","ko":"숙련공의 오브","slots":2,"count":1,"runes":[8,3]}
+{"en":"Exalted Orb","ko":"엑잘티드 오브","slots":2,"count":1,"runes":[7,11]}
+{"en":"Armourer's Scrap","ko":"방어구 장인의 고철","slots":2,"count":2,"runes":[1,6]}
+{"en":"Arcanist's Etcher","ko":"신비학자의 식각기","slots":2,"count":2,"runes":[2,8]}
+{"en":"Regal Orb","ko":"제왕의 오브","slots":2,"count":1,"runes":[7,18]}
+{"en":"Blacksmith's Whetstone","ko":"대장장이의 숫돌","slots":2,"count":2,"runes":[0,6]}
+{"en":"Lesser Vision Rune","ko":"하위 환영 룬","slots":2,"count":1,"runes":[15,10]}
+{"en":"Lesser Glacial Rune","ko":"하위 빙하 룬","slots":2,"count":1,"runes":[1,4]}
+{"en":"Lesser Adept Rune","ko":"하위 숙달 룬","slots":2,"count":1,"runes":[1,3]}
+{"en":"Lesser Iron Rune","ko":"하위 철 룬","slots":2,"count":1,"runes":[6,4]}
+{"en":"Lesser Desert Rune","ko":"하위 사막 룬","slots":2,"count":1,"runes":[0,4]}
+{"en":"Lesser Resolve Rune","ko":"하위 투지 룬","slots":2,"count":1,"runes":[2,3]}
+{"en":"Lesser Rebirth Rune","ko":"하위 부활 룬","slots":2,"count":1,"runes":[15,18]}
+{"en":"Lesser Storm Rune","ko":"하위 폭풍 룬","slots":2,"count":1,"runes":[2,4]}
+{"en":"Lesser Inspiration Rune","ko":"하위 영감 룬","slots":2,"count":1,"runes":[15,1]}
+{"en":"Lesser Robust Rune","ko":"하위 왕성 룬","slots":2,"count":1,"runes":[0,3]}
+{"en":"Lesser Stone Rune","ko":"하위 돌 룬","slots":2,"count":1,"runes":[6,1]}
+{"en":"Lesser Body Rune","ko":"하위 육신 룬","slots":2,"count":1,"runes":[6,10]}
+{"en":"Lesser Mind Rune","ko":"하위 정신 룬","slots":2,"count":1,"runes":[8,10]}
+{"en":"Lesser Ward Rune","ko":"하위 수호 룬","slots":2,"count":1,"runes":[8,18]}
+{"en":"Lesser Charging Rune","ko":"하위 충전 룬","slots":2,"count":1,"runes":[12,14]}
+{"en":"Vision Rune","ko":"환영 룬","slots":2,"count":1,"runes":[13,11]}
+{"en":"Glacial Rune","ko":"빙하 룬","slots":2,"count":1,"runes":[18,12]}
+{"en":"Adept Rune","ko":"숙달 룬","slots":2,"count":1,"runes":[18,13]}
+{"en":"Iron Rune","ko":"철 룬","slots":2,"count":1,"runes":[11,12]}
+{"en":"Desert Rune","ko":"사막 룬","slots":2,"count":1,"runes":[21,12]}
+{"en":"Resolve Rune","ko":"투지 룬","slots":2,"count":1,"runes":[14,13]}
+{"en":"Body Rune","ko":"육신 룬","slots":2,"count":1,"runes":[11,17]}
+{"en":"Rebirth Rune","ko":"부활 룬","slots":2,"count":1,"runes":[13,11]}
+{"en":"Storm Rune","ko":"폭풍 룬","slots":2,"count":1,"runes":[14,12]}
+{"en":"Mind Rune","ko":"정신 룬","slots":2,"count":1,"runes":[17,0]}
+{"en":"Inspiration Rune","ko":"영감 룬","slots":2,"count":1,"runes":[10,11]}
+{"en":"Robust Rune","ko":"왕성한 룬","slots":2,"count":1,"runes":[21,13]}
+{"en":"Stone Rune","ko":"돌 룬","slots":2,"count":1,"runes":[11,14]}
+{"en":"Ward Rune","ko":"수호 룬","slots":2,"count":1,"runes":[17,0]}
+{"en":"Artificer's Orb","ko":"숙련공의 오브","slots":2,"count":2,"runes":[17,13]}
+{"en":"Orb of Augmentation","ko":"확장의 오브","slots":2,"count":2,"runes":[16,14]}
+{"en":"Orb of Transmutation","ko":"진화의 오브","slots":2,"count":2,"runes":[16,18]}
+{"en":"Runic Alloy","ko":"룬 합금","slots":2,"count":1,"runes":[7,15]}
+{"en":"Uncut Spirit Gem","ko":"미가공 정신력 젬","slots":2,"count":1,"runes":[16,19]}
+{"en":"Glassblower's Bauble","ko":"유리직공의 방울","slots":2,"count":1,"runes":[24,19]}
+{"en":"Gemcutter's Prism","ko":"세공사의 프리즘","slots":2,"count":1,"runes":[23,19]}
+{"en":"Regal Orb","ko":"제왕의 오브","slots":2,"count":2,"runes":[12,19]}
+{"en":"Armourer's Scrap","ko":"방어구 장인의 고철","slots":2,"count":4,"runes":[18,7]}
+{"en":"Arcanist's Etcher","ko":"신비학자의 식각기","slots":2,"count":4,"runes":[14,7]}
+{"en":"Blacksmith's Whetstone","ko":"대장장이의 숫돌","slots":2,"count":4,"runes":[21,7]}
+{"en":"Charging Rune","ko":"충전 룬","slots":3,"count":1,"runes":[23,14,6]}
+{"en":"Greater Vision Rune","ko":"상위 환영 룬","slots":3,"count":1,"runes":[13,11,1]}
+{"en":"Greater Glacial Rune","ko":"상위 빙하 룬","slots":3,"count":1,"runes":[18,12,21]}
+{"en":"Greater Adept Rune","ko":"상위 숙달 룬","slots":3,"count":1,"runes":[18,13,2]}
+{"en":"Greater Iron Rune","ko":"상위 철 룬","slots":3,"count":1,"runes":[11,12,19]}
+{"en":"Greater Desert Rune","ko":"상위 사막 룬","slots":3,"count":1,"runes":[21,12,24]}
+{"en":"Greater Resolve Rune","ko":"상위 투지 룬","slots":3,"count":1,"runes":[14,13,24]}
+{"en":"Greater Body Rune","ko":"상위 육신 룬","slots":3,"count":1,"runes":[11,17,6]}
+{"en":"Greater Rebirth Rune","ko":"상위 부활 룬","slots":3,"count":1,"runes":[13,11,15]}
+{"en":"Greater Storm Rune","ko":"상위 폭풍 룬","slots":3,"count":1,"runes":[14,12,13]}
+{"en":"Greater Mind Rune","ko":"상위 정신 룬","slots":3,"count":1,"runes":[17,0,15]}
+{"en":"Greater Inspiration Rune","ko":"상위 영감 룬","slots":3,"count":1,"runes":[10,11,15]}
+{"en":"Greater Robust Rune","ko":"상위 왕성 룬","slots":3,"count":1,"runes":[21,13,21]}
+{"en":"Greater Stone Rune","ko":"상위 돌 룬","slots":3,"count":1,"runes":[11,14,19]}
+{"en":"Greater Ward Rune","ko":"상위 수호 룬","slots":3,"count":1,"runes":[11,27,2]}
+{"en":"Greater Charging Rune","ko":"상위 충전 룬","slots":3,"count":1,"runes":[11,27,0]}
+{"en":"Unique Body Armour","ko":"고유 갑옷","slots":3,"count":1,"runes":[19,16,22]}
+{"en":"Unique Boots","ko":"고유 장화","slots":3,"count":1,"runes":[19,2,22]}
+{"en":"Unique Gloves","ko":"고유 장갑","slots":3,"count":1,"runes":[19,2,22]}
+{"en":"Unique Helmet","ko":"고유 투구","slots":3,"count":1,"runes":[19,3,22]}
+{"en":"Artificer's Orb","ko":"숙련공의 오브","slots":3,"count":3,"runes":[6,13,16]}
+{"en":"Exalted Orb","ko":"엑잘티드 오브","slots":3,"count":2,"runes":[7,8,14]}
+{"en":"Chaos Orb","ko":"카오스 오브","slots":3,"count":1,"runes":[7,14,5]}
+{"en":"Regal Orb","ko":"제왕의 오브","slots":3,"count":3,"runes":[24,8,14]}
+{"en":"Runic Alloy","ko":"룬 합금","slots":3,"count":2,"runes":[13,15,16]}
+{"en":"Adaptive Alloy","ko":"적응형 합금","slots":3,"count":1,"runes":[24,15,6]}
+{"en":"Lesser Jeweller's Orb","ko":"하위 쥬얼러 오브","slots":3,"count":1,"runes":[16,8,12]}
+{"en":"Armourer's Scrap","ko":"방어구 장인의 고철","slots":3,"count":6,"runes":[18,7,1]}
+{"en":"Arcanist's Etcher","ko":"신비학자의 식각기","slots":3,"count":6,"runes":[14,7,17]}
+{"en":"Protective Alloy","ko":"보호의 합금","slots":3,"count":1,"runes":[23,15,5]}
+{"en":"Blacksmith's Whetstone","ko":"대장장이의 숫돌","slots":3,"count":6,"runes":[21,7,5]}
+{"en":"Greater Orb of Augmentation","ko":"상위 확장의 오브","slots":3,"count":1,"runes":[4,25,3]}
+{"en":"Glassblower's Bauble","ko":"유리직공의 방울","slots":3,"count":2,"runes":[16,9,14]}
+{"en":"Greater Orb of Transmutation","ko":"상위 진화의 오브","slots":3,"count":1,"runes":[4,25,1]}
+{"en":"Expansive Alloy","ko":"팽창하는 합금","slots":3,"count":1,"runes":[17,15,14]}
+{"en":"Detonate Living","ko":"생체 폭발","slots":3,"count":1,"gem":0,"runes":[12,1,19]}
+{"en":"Eternal March","ko":"영원한 행진","slots":3,"count":1,"gem":0,"runes":[12,1,11]}
+{"en":"Fragments Of The Past","ko":"과거의 조각","slots":3,"count":1,"gem":0,"runes":[12,14,2]}
+{"en":"Frostflame Nova","ko":"서리불꽃 폭발","slots":3,"count":1,"gem":0,"runes":[12,1,0]}
+{"en":"Repulsion","ko":"반발","slots":3,"count":1,"gem":0,"runes":[12,24,11]}
+{"en":"Conductive Runes","ko":"전도성 룬","slots":3,"count":1,"gem":0,"runes":[12,2,13]}
+{"en":"Concussive Runes","ko":"뇌진탕 룬","slots":3,"count":1,"gem":0,"runes":[12,16,18]}
+{"en":"Bitter Dead","ko":"원통한 망자","slots":3,"count":1,"gem":0,"runes":[15,1,27]}
+{"en":"Grim Pillars","ko":"으스스한 기둥","slots":3,"count":1,"gem":0,"runes":[17,1,27]}
+{"en":"Remnants of Kalguur","ko":"칼구르의 잔류물","slots":3,"count":1,"gem":0,"runes":[23,14,27]}
+{"en":"Powered by Verisium","ko":"베리시움 동력 공급","slots":3,"count":1,"gem":0,"runes":[8,24,27]}
+{"en":"Verisium Manifestations","ko":"베리시움 현신","slots":3,"count":1,"gem":0,"runes":[15,21,27]}
+{"en":"Runeforged Blades","ko":"룬벼림 칼날","slots":3,"count":1,"gem":0,"runes":[17,10,27]}
+{"en":"Scouring Flame","ko":"정제의 불길","slots":3,"count":1,"gem":0,"runes":[17,0,27]}
+{"en":"Animus Splinters","ko":"아니무스 파편","slots":3,"count":1,"gem":0,"runes":[1,23,3]}
+{"en":"Explosive Transmutation","ko":"폭발성 변형","slots":3,"count":1,"gem":0,"runes":[1,23,0]}
+{"en":"Hollow Shell","ko":"공허의 껍데기","slots":3,"count":1,"gem":0,"runes":[8,23,24]}
+{"en":"Voltaic Barrier","ko":"전도성 방어막","slots":3,"count":1,"gem":0,"runes":[27,23,2]}
+{"en":"Wardbound Minions","ko":"수호결속 소환수","slots":3,"count":1,"gem":0,"runes":[3,23,12]}
+{"en":"Fist Of Kalguur","ko":"칼구르의 주먹","slots":3,"count":1,"gem":0,"runes":[5,23,21]}
+{"en":"Runic Extraction","ko":"룬의 추출","slots":3,"count":1,"gem":0,"runes":[15,23,12]}
+{"en":"Runic Infusion","ko":"룬 주입","slots":3,"count":1,"gem":0,"runes":[10,23,3]}
+{"en":"Rain of Blades","ko":"칼날의 비","slots":3,"count":1,"gem":0,"runes":[8,23,3]}
+{"en":"Gemcutter's Prism","ko":"세공사의 프리즘","slots":3,"count":2,"runes":[16,19,26]}
+{"en":"Verisium Pile","ko":"베리시움 더미","slots":3,"count":1,"runes":[12,23,27]}
+{"en":"Warding Rune of Reinforcement","ko":"보강의 수호하는 룬","slots":3,"count":1,"runes":[2,27,10]}
+{"en":"Warding Rune of Protection","ko":"보호의 수호하는 룬","slots":3,"count":1,"runes":[13,11,10]}
+{"en":"Warding Rune of Disintegration","ko":"분해의 수호하는 룬","slots":3,"count":1,"runes":[1,6,10]}
+{"en":"Warding Rune of Desperation","ko":"필사의 수호하는 룬","slots":3,"count":1,"runes":[5,6,10]}
+{"en":"Warding Rune of Courage","ko":"용기의 수호하는 룬","slots":3,"count":1,"runes":[1,27,10]}
+{"en":"Warding Rune of Nourishment","ko":"자양분의 수호하는 룬","slots":3,"count":1,"runes":[15,6,10]}
+{"en":"Orb of Alchemy","ko":"연금술의 오브","slots":3,"count":1,"runes":[7,15,16]}
+{"en":"Animus Exchange","ko":"아니무스 교환","slots":4,"count":1,"gem":0,"runes":[12,16,10,27]}
+{"en":"Leylines","ko":"지맥","slots":4,"count":1,"gem":0,"runes":[2,19,15,27]}
+{"en":"Runic Reprieve","ko":"룬의 유예","slots":4,"count":1,"gem":0,"runes":[5,16,15,27]}
+{"en":"Triskelion Cascade","ko":"트리스켈리온의 폭포","slots":4,"count":1,"gem":0,"runes":[1,19,6,27]}
+{"en":"Skyfall","ko":"하늘 붕괴","slots":4,"count":1,"gem":0,"runes":[3,19,11,27]}
+{"en":"Healing Runes","ko":"치유 룬","slots":4,"count":1,"gem":0,"runes":[10,16,11,27]}
+{"en":"Unique Bow","ko":"고유 활","slots":4,"count":1,"runes":[19,13,22,4]}
+{"en":"Unique Crossbow","ko":"고유 석궁","slots":4,"count":1,"runes":[19,10,22,4]}
+{"en":"Unique Focus","ko":"고유 집중구","slots":4,"count":1,"runes":[19,11,22,8]}
+{"en":"Unique One Hand Mace","ko":"고유 한손 철퇴","slots":4,"count":1,"runes":[19,21,22,8]}
+{"en":"Unique Quarterstaff","ko":"고유 육척봉","slots":4,"count":1,"runes":[19,21,22,7]}
+{"en":"Unique Quiver","ko":"고유 화살통","slots":4,"count":1,"runes":[19,11,22,21]}
+{"en":"Unique Sceptre","ko":"고유 셉터","slots":4,"count":1,"runes":[19,11,22,8]}
+{"en":"Unique Shield","ko":"고유 방패","slots":4,"count":1,"runes":[19,11,22,16]}
+{"en":"Unique Spear","ko":"고유 창","slots":4,"count":1,"runes":[19,21,22,4]}
+{"en":"Unique Staff","ko":"고유 지팡이","slots":4,"count":1,"runes":[19,8,22,4]}
+{"en":"Unique Talisman","ko":"고유 부적","slots":4,"count":1,"runes":[19,21,22,5]}
+{"en":"Unique Two Hand Mace","ko":"고유 양손 철퇴","slots":4,"count":1,"runes":[19,21,22,14]}
+{"en":"Unique Wand","ko":"고유 마법봉","slots":4,"count":1,"runes":[19,8,22,4]}
+{"en":"Unique Sword","ko":"고유 검","slots":4,"count":1,"runes":[19,21,22,5]}
+{"en":"Exalted Orb","ko":"엑잘티드 오브","slots":4,"count":3,"runes":[7,18,28,12]}
+{"en":"Glassblower's Bauble","ko":"유리직공의 방울","slots":4,"count":3,"runes":[16,9,14,17]}
+{"en":"Gemcutter's Prism","ko":"세공사의 프리즘","slots":4,"count":3,"runes":[16,28,13,17]}
+{"en":"Warding Rune of Stability","ko":"안정성의 수호하는 룬","slots":4,"count":1,"runes":[1,27,8,6]}
+{"en":"Warding Rune of Glancing","ko":"튕김의 수호하는 룬","slots":4,"count":1,"runes":[14,27,11,6]}
+{"en":"Warding Rune of Heart","ko":"심장의 수호하는 룬","slots":4,"count":1,"runes":[10,27,13,6]}
+{"en":"Warding Rune of Annihilation","ko":"전멸의 수호하는 룬","slots":4,"count":1,"runes":[13,27,10,6]}
+{"en":"Warding Rune of Salvaging","ko":"분해의 수호하는 룬","slots":4,"count":1,"runes":[12,27,18,6]}
+{"en":"Warding Rune of Symbiosis","ko":"공생의 수호하는 룬","slots":4,"count":1,"runes":[3,27,25,6]}
+{"en":"Orb of Alchemy","ko":"연금술의 오브","slots":4,"count":3,"runes":[7,18,14,10]}
+{"en":"Chaos Orb","ko":"카오스 오브","slots":4,"count":2,"runes":[7,30,0,15]}
+{"en":"Cyclonic Alloy","ko":"회오리바람 합금","slots":4,"count":1,"runes":[21,15,14,12]}
+{"en":"Greater Jeweller's Orb","ko":"상위 쥬얼러 오브","slots":4,"count":1,"runes":[16,30,7,12]}
+{"en":"Swift Alloy","ko":"재빠른 합금","slots":4,"count":1,"runes":[7,15,28,0]}
+{"en":"Unique Jewellery","ko":"고유 장신구","slots":4,"count":1,"runes":[9,18,22,12]}
+{"en":"Rune of Vitality","ko":"활력의 룬","slots":4,"count":1,"runes":[18,10,1,7]}
+{"en":"Rune of the Hunt","ko":"사냥의 룬","slots":4,"count":1,"runes":[24,10,1,17]}
+{"en":"Rune of Liberation","ko":"해방의 룬","slots":4,"count":1,"runes":[24,12,1,25]}
+{"en":"Rune of Culmination","ko":"고조의 룬","slots":4,"count":1,"runes":[18,16,1,25]}
+{"en":"Rune of Renown","ko":"명성의 룬","slots":4,"count":1,"runes":[8,10,0,25]}
+{"en":"Rune of Accumulation","ko":"축적의 룬","slots":4,"count":1,"runes":[24,12,0,18]}
+{"en":"Rune of Foundations","ko":"기초의 룬","slots":4,"count":1,"runes":[8,12,0,11]}
+{"en":"Rune of the Prism","ko":"분광기의 룬","slots":4,"count":1,"runes":[23,10,0,11]}
+{"en":"Rune of the Blossom","ko":"만개의 룬","slots":4,"count":1,"runes":[18,12,2,11]}
+{"en":"Rune of Consistency","ko":"일관성의 룬","slots":4,"count":1,"runes":[23,12,4,13]}
+{"en":"Rune of Reach","ko":"범위의 룬","slots":4,"count":1,"runes":[8,4,2,13]}
+{"en":"Ancient Rune of Splinters","ko":"파편의 고대 룬","slots":4,"count":1,"runes":[18,3,2,20]}
+{"en":"Ancient Rune of the Horde","ko":"떼의 고대 룬","slots":4,"count":1,"runes":[17,5,4,20]}
+{"en":"Ancient Rune of Animosity","ko":"적대감의 고대 룬","slots":4,"count":1,"runes":[17,4,21,20]}
+{"en":"Ancient Rune of Detonation","ko":"기폭의 고대 룬","slots":4,"count":1,"runes":[9,7,3,20]}
+{"en":"Ancient Rune of Retaliation","ko":"보복의 고대 룬","slots":4,"count":1,"runes":[17,23,4,20]}
+{"en":"Ancient Rune of Dueling","ko":"결투의 고대 룬","slots":4,"count":1,"runes":[17,24,6,20]}
+{"en":"Ancient Rune of Extraction","ko":"추출의 고대 룬","slots":4,"count":1,"runes":[17,5,27,24]}
+{"en":"Ancient Rune of Blades","ko":"칼날의 고대 룬","slots":4,"count":1,"runes":[17,12,6,21]}
+{"en":"Ancient Rune of Mechanism","ko":"기계 장치의 고대 룬","slots":4,"count":1,"runes":[9,2,0,8]}
+{"en":"Rune of Vital Flame","ko":"활력 불길의 룬","slots":4,"count":1,"runes":[17,2,24,3]}
+{"en":"Rune of Confrontation","ko":"대적의 룬","slots":4,"count":1,"runes":[23,14,10,3]}
+{"en":"Ancient Rune of the Titan","ko":"거신의 고대 룬","slots":4,"count":1,"runes":[9,5,21,20]}
+{"en":"Ancient Rune of Shattering","ko":"산산조각의 고대 룬","slots":4,"count":1,"runes":[9,14,2,20]}
+{"en":"Ancient Rune of Prowess","ko":"기량의 고대 룬","slots":4,"count":1,"runes":[23,4,8,20]}
+{"en":"Ancient Rune of Control","ko":"통제의 고대 룬","slots":4,"count":1,"runes":[24,7,18,20]}
+{"en":"Ancient Rune of Discovery","ko":"발견의 고대 룬","slots":4,"count":1,"runes":[9,19,23,20]}
+{"en":"Ancient Rune of Decay","ko":"부패의 고대 룬","slots":4,"count":1,"runes":[9,7,8,20]}
+{"en":"Ancient Rune of Witchcraft","ko":"마술의 고대 룬","slots":4,"count":1,"runes":[8,5,19,20]}
+{"en":"Unique Amulet","ko":"고유 목걸이","slots":4,"count":1,"runes":[19,1,0,22]}
+{"en":"Unique Belt","ko":"고유 허리띠","slots":4,"count":1,"runes":[19,26,27,22]}
+{"en":"Unique Ring","ko":"고유 반지","slots":4,"count":1,"runes":[19,23,1,22]}
+{"en":"Greater Regal Orb","ko":"상위 제왕의 오브","slots":4,"count":1,"runes":[30,12,25,18]}
+{"en":"Greater Exalted Orb","ko":"상위 엑잘티드 오브","slots":4,"count":1,"runes":[30,8,26,16]}
+{"en":"Greater Chaos Orb","ko":"상위 카오스 오브","slots":4,"count":1,"runes":[30,10,21,17]}
+{"en":"Divine Orb","ko":"신성한 오브","slots":4,"count":1,"runes":[29,28,32,25]}
+{"en":"Uncut Spirit Gem (Level 19)","ko":"미가공 정신력 젬 (19레벨)","slots":5,"count":1,"runes":[4,8,16,25,14]}
+{"en":"Uncut Skill Gem (Level 19)","ko":"미가공 스킬 젬 (19레벨)","slots":5,"count":1,"runes":[4,0,10,1,16]}
+{"en":"5x Random Currency","ko":"무작위 화폐 5개","slots":5,"count":1,"runes":[7,20,29,3,14]}
+{"en":"Warding Rune of Armature","ko":"골조의 수호하는 룬","slots":5,"count":1,"runes":[27,17,26,6,13]}
+{"en":"Warding Rune of Obsession","ko":"집착의 수호하는 룬","slots":5,"count":1,"runes":[27,25,21,6,0]}
+{"en":"Warding Rune of Equinox","ko":"지점의 수호하는 룬","slots":5,"count":1,"runes":[27,3,11,6,5]}
+{"en":"Warding Rune of Bodyguards","ko":"호위병의 수호하는 룬","slots":5,"count":1,"runes":[27,11,30,6,16]}
+{"en":"Warding Rune of Hollowing","ko":"공동화의 수호하는 룬","slots":5,"count":1,"runes":[27,2,28,6,8]}
+{"en":"Greater Orb of Augmentation","ko":"상위 확장의 오브","slots":5,"count":3,"runes":[15,8,10,7,26]}
+{"en":"Greater Orb of Transmutation","ko":"상위 진화의 오브","slots":5,"count":3,"runes":[17,0,1,7,26]}
+{"en":"Detonate Living","ko":"생체 폭발","slots":5,"count":1,"gem":20,"runes":[12,17,19,0,25]}
+{"en":"Eternal March","ko":"영원한 행진","slots":5,"count":1,"gem":20,"runes":[12,16,11,15,25]}
+{"en":"Fragments Of The Past","ko":"과거의 조각","slots":5,"count":1,"gem":20,"runes":[12,3,2,9,25]}
+{"en":"Frostflame Nova","ko":"서리불꽃 폭발","slots":5,"count":1,"gem":20,"runes":[12,2,0,4,25]}
+{"en":"Repulsion","ko":"반발","slots":5,"count":1,"gem":20,"runes":[12,24,11,2,25]}
+{"en":"Conductive Runes","ko":"전도성 룬","slots":5,"count":1,"gem":20,"runes":[12,2,13,13,25]}
+{"en":"Bitter Dead","ko":"원통한 망자","slots":5,"count":1,"gem":20,"runes":[15,16,27,9,28]}
+{"en":"Grim Pillars","ko":"으스스한 기둥","slots":5,"count":1,"gem":20,"runes":[17,24,27,4,28]}
+{"en":"Remnants of Kalguur","ko":"칼구르의 잔류물","slots":5,"count":1,"gem":20,"runes":[23,3,27,2,28]}
+{"en":"Powered by Verisium","ko":"베리시움 동력 공급","slots":5,"count":1,"gem":20,"runes":[8,24,27,13,28]}
+{"en":"Verisium Manifestations","ko":"베리시움 현신","slots":5,"count":1,"gem":20,"runes":[15,2,27,1,28]}
+{"en":"Orb of Chance","ko":"기회의 오브","slots":5,"count":1,"runes":[19,31,21,5,15]}
+{"en":"Rare Unique Item","ko":"희귀한 고유 아이템","slots":5,"count":1,"runes":[19,22,11,21,26]}
+{"en":"Perfect Jeweller's Orb","ko":"완벽한 쥬얼러 오브","slots":5,"count":1,"runes":[16,7,29,25,17]}
+{"en":"Prismatic Alloy","ko":"분광 합금","slots":5,"count":1,"runes":[16,15,7,20,26]}
+{"en":"Masterwork Rune","ko":"일품 룬","slots":5,"count":1,"runes":[16,22,23,8,15]}
+{"en":"Mystic Alloy","ko":"신비한 합금","slots":5,"count":1,"runes":[7,15,31,8,10]}
+{"en":"Chaos Orb","ko":"카오스 오브","slots":5,"count":3,"runes":[7,30,29,15,3]}
+{"en":"Craiceann's Rune of Warding","ko":"크라칸의 수호의 룬","slots":5,"count":1,"runes":[25,14,1,31,27]}
+{"en":"Saqawal's Rune of Erosion","ko":"사카왈의 침식의 룬","slots":5,"count":1,"runes":[15,23,13,31,9]}
+{"en":"Farrul's Rune of the Hunt","ko":"페룰의 사냥의 룬","slots":5,"count":1,"runes":[13,5,26,31,21]}
+{"en":"Craiceann's Rune of Recovery","ko":"크라칸의 회복의 룬","slots":5,"count":1,"runes":[29,14,28,31,21]}
+{"en":"Fenumus' Rune of Spinning","ko":"페누무스의 회전의 룬","slots":5,"count":1,"runes":[4,9,3,31,11]}
+{"en":"Fenumus' Rune of Draining","ko":"페누무스의 고갈의 룬","slots":5,"count":1,"runes":[29,9,1,31,8]}
+{"en":"Thane Myrk's Rune of Summer","ko":"테인 머크의 여름의 룬","slots":5,"count":1,"runes":[0,26,21,31,29]}
+{"en":"Lady Hestra's Rune of Winter","ko":"헤스트라 부인의 겨울의 룬","slots":5,"count":1,"runes":[14,1,12,31,3]}
+{"en":"Thane Leld's Rune of Spring","ko":"테인 렐드의 봄의 룬","slots":5,"count":1,"runes":[2,26,17,31,10]}
+{"en":"The Greatwolf's Rune of Claws","ko":"위대한 늑대의 발톱의 룬","slots":5,"count":1,"runes":[5,21,4,31,9]}
+{"en":"The Greatwolf's Rune of Willpower","ko":"위대한 늑대의 의지의 룬","slots":5,"count":1,"runes":[14,21,9,31,4]}
+{"en":"Saqawal's Rune of the Sky","ko":"사카왈의 하늘의 룬","slots":5,"count":1,"runes":[15,23,5,31,17]}
+{"en":"Fenumus' Rune of Agony","ko":"페누무스의 괴로움의 룬","slots":5,"count":1,"runes":[17,9,7,31,13]}
+{"en":"Farrul's Rune of Grace","ko":"페룰의 은총의 룬","slots":5,"count":1,"runes":[4,5,7,31,25]}
+{"en":"Perfect Orb of Augmentation","ko":"완벽한 확장의 오브","slots":5,"count":1,"runes":[7,31,23,14,15]}
+{"en":"Perfect Orb of Transmutation","ko":"완벽한 진화의 오브","slots":5,"count":1,"runes":[7,29,23,30,19]}
+{"en":"Thane Grannell's Rune of Mastery","ko":"테인 그라넬의 숙련의 룬","slots":5,"count":1,"runes":[10,26,14,31,16]}
+{"en":"Saqawal's Rune of Memory","ko":"사카왈의 기억의 룬","slots":5,"count":1,"runes":[8,23,28,31,18]}
+{"en":"Courtesan Mannan's Rune of Cruelty","ko":"매춘부 마난의 잔혹의 룬","slots":5,"count":1,"runes":[5,1,9,31,17]}
+{"en":"Thane Girt's Rune of Wildness","ko":"테인 거트의 야생의 룬","slots":5,"count":1,"runes":[21,26,21,31,17]}
+{"en":"Divine Orb","ko":"신성한 오브","slots":5,"count":2,"runes":[29,28,32,25,13]}
+{"en":"Animus Exchange","ko":"아니무스 교환","slots":6,"count":1,"gem":20,"runes":[8,16,10,27,22,30]}
+{"en":"Leylines","ko":"지맥","slots":6,"count":1,"gem":20,"runes":[8,19,15,27,22,25]}
+{"en":"Runic Reprieve","ko":"룬의 유예","slots":6,"count":1,"gem":20,"runes":[5,16,15,27,22,28]}
+{"en":"Triskelion Cascade","ko":"트리스켈리온의 폭포","slots":6,"count":1,"gem":20,"runes":[8,19,6,27,22,26]}
+{"en":"Skyfall","ko":"하늘 붕괴","slots":6,"count":1,"gem":20,"runes":[3,19,11,27,22,30]}
+{"en":"Greater Exalted Orb","ko":"상위 엑잘티드 오브","slots":6,"count":3,"runes":[30,8,26,10,20,16]}
+{"en":"Greater Chaos Orb","ko":"상위 카오스 오브","slots":6,"count":3,"runes":[30,27,21,17,20,31]}
+{"en":"Greater Regal Orb","ko":"상위 제왕의 오브","slots":6,"count":3,"runes":[30,12,4,18,20,5]}
+{"en":"Medved's Saga","ko":"메드베드의 영웅담","slots":6,"count":1,"runes":[21,13,5,18,31,22]}
+{"en":"Uhtred's Saga","ko":"우트레드의 영웅담","slots":6,"count":1,"runes":[27,13,6,8,22,31]}
+{"en":"Vorana's Saga","ko":"보라나의 영웅담","slots":6,"count":1,"runes":[18,13,26,31,22,9]}
+{"en":"Olroth's Saga","ko":"올로스의 영웅담","slots":6,"count":1,"runes":[3,13,31,19,22,32]}
+{"en":"Animus Splinters","ko":"아니무스 파편","slots":6,"count":1,"gem":20,"runes":[5,23,7,21,28,27]}
+{"en":"Explosive Transmutation","ko":"폭발성 변형","slots":6,"count":1,"gem":20,"runes":[17,23,0,17,26,27]}
+{"en":"Hollow Shell","ko":"공허의 껍데기","slots":6,"count":1,"gem":20,"runes":[8,23,5,16,25,27]}
+{"en":"Voltaic Barrier","ko":"전도성 방어막","slots":6,"count":1,"gem":20,"runes":[11,23,24,6,29,27]}
+{"en":"Wardbound Minions","ko":"수호결속 소환수","slots":6,"count":1,"gem":20,"runes":[15,23,9,11,30,27]}
+{"en":"Rain of Blades","ko":"칼날의 비","slots":6,"count":1,"gem":20,"runes":[3,23,27,8,6,21]}
+{"en":"Chilling Flux","ko":"오싹한 유동체","slots":6,"count":1,"runes":[1,12,16,29,14,18]}
+{"en":"Blazing Flux","ko":"맹렬한 유동체","slots":6,"count":1,"runes":[0,24,16,28,21,15]}
+{"en":"Crackling Flux","ko":"치직대는 유동체","slots":6,"count":1,"runes":[2,19,16,10,30,3]}
+{"en":"Countess Seske's Rune of Archery","ko":"세스케 백작 부인의 궁술의 룬","slots":6,"count":1,"runes":[31,3,23,22,27,30]}
+{"en":"Hedgewitch Assandra's Rune of Wisdom","ko":"산울마녀 아산드라의 지혜의 룬","slots":6,"count":1,"runes":[31,27,8,22,23,30]}
+{"en":"Farrul's Rune of the Chase","ko":"페룰의 추격의 룬","slots":6,"count":1,"runes":[31,5,12,22,29,30]}
+{"en":"Perfect Exalted Orb","ko":"완벽한 엑잘티드 오브","slots":6,"count":1,"runes":[7,25,24,32,20,30]}
+{"en":"Void Flux","ko":"공허 유동체","slots":6,"count":1,"runes":[9,31,7,28,32,29]}
+{"en":"Uncut Spirit Gem (Level 20)","ko":"미가공 정신력 젬 (20레벨)","slots":6,"count":1,"runes":[4,8,28,22,16,30]}
+{"en":"Uncut Skill Gem (Level 20)","ko":"미가공 스킬 젬 (20레벨)","slots":6,"count":1,"runes":[4,0,29,22,11,28]}
+{"en":"Divine Orb","ko":"신성한 오브","slots":6,"count":3,"runes":[29,28,32,25,13,19]}
+{"en":"Perfect Chaos Orb","ko":"완벽한 카오스 오브","slots":6,"count":1,"runes":[7,19,30,32,20,19]}
+{"en":"Sovereign Alloy","ko":"군왕의 합금","slots":6,"count":1,"runes":[7,15,18,9,32,30]}
+{"en":"Orb of Chance","ko":"기회의 오브","slots":6,"count":2,"runes":[19,28,5,21,23,3]}
+{"en":"Orb of Annulment","ko":"소멸의 오브","slots":6,"count":1,"runes":[12,4,15,31,18,13]}
+{"en":"Chaos Orb","ko":"카오스 오브","slots":7,"count":10,"runes":[22,13,15,21,32,8,7]}
+{"en":"Aldur's Saga","ko":"알두르의 영웅담","slots":7,"count":1,"runes":[22,13,25,27,32,8,31]}
+{"en":"Orb of Annulment","ko":"소멸의 오브","slots":7,"count":2,"runes":[12,8,13,15,12,2,32]}
+{"en":"Celestial Alloy","ko":"천공의 합금","slots":7,"count":1,"runes":[24,15,19,7,32,28,12]}
+{"en":"Transcendent Alloy","ko":"초월의 합금","slots":7,"count":1,"runes":[23,15,4,21,32,10,29]}
+{"en":"Breath of Aldur","ko":"알두르의 숨결","slots":7,"count":1,"runes":[28,1,12,14,32,22,26]}
+{"en":"Passion of Aldur","ko":"알두르의 열정","slots":7,"count":1,"runes":[28,0,21,25,32,22,24]}
+{"en":"Ire of Aldur","ko":"알두르의 노여움","slots":7,"count":1,"runes":[28,2,10,23,32,22,19]}
+{"en":"Astrid's Creativity","ko":"아스트리드의 창의성","slots":7,"count":1,"runes":[22,8,31,7,32,17,29]}
+{"en":"Betrayal of Aldur","ko":"알두르의 배신","slots":7,"count":1,"runes":[28,9,26,29,32,22,17]}
+{"en":"Cadigan's Epiphany","ko":"캐디건의 통찰","slots":7,"count":1,"runes":[22,23,30,11,32,28,5]}
+{"en":"The Runebinder's Alloy","ko":"룬 결속사의 합금","slots":8,"count":1,"runes":[27,15,28,12,32,2,5,22]}
+{"en":"The Runefather's Alloy","ko":"룬 아버지의 합금","slots":8,"count":1,"runes":[27,15,31,1,32,16,18,22]}
+{"en":"Vorana's Carnage","ko":"보라나의 학살","slots":8,"count":1,"runes":[21,26,1,0,32,5,20,6]}
+{"en":"Katla's Gloom","ko":"카틀라의 순흑","slots":8,"count":1,"runes":[9,26,29,15,32,13,20,19]}
+{"en":"Thrud's Might","ko":"스루드의 완력","slots":8,"count":1,"runes":[3,26,24,29,32,27,20,15]}
+{"en":"Kolr's Hunt","ko":"콜르의 사냥","slots":8,"count":1,"runes":[4,26,23,3,32,21,20,18]}
+{"en":"Medved's Tending","ko":"메드베드의 보살핌","slots":8,"count":1,"runes":[24,26,11,16,32,25,20,7]}
+{"en":"Uhtred's Sidereus","ko":"우트레드의 성좌","slots":8,"count":1,"runes":[31,26,18,12,32,17,20,1]}
+{"en":"Serle's Triumph","ko":"세를의 승리","slots":8,"count":1,"runes":[22,4,11,18,32,30,23,14]}
+{"en":"Perfect Orb of Augmentation","ko":"완벽한 확장의 오브","slots":8,"count":3,"runes":[7,31,20,0,31,13,5,15]}
+{"en":"Perfect Orb of Transmutation","ko":"완벽한 진화의 오브","slots":8,"count":3,"runes":[7,29,20,3,31,25,18,1]}
+{"en":"Perfect Regal Orb","ko":"완벽한 제왕의 오브","slots":8,"count":3,"runes":[3,9,28,18,7,15,20,32]}
+{"en":"Very Rare Unique item","ko":"아주 희귀한 고유 아이템","slots":9,"count":1,"runes":[19,22,18,32,24,11,16,15,0]}
+{"en":"Orb of Chance","ko":"기회의 오브","slots":9,"count":3,"runes":[19,20,18,27,24,11,16,15,0]}
+{"en":"Orb of Annulment","ko":"소멸의 오브","slots":9,"count":3,"runes":[12,8,13,15,12,2,16,10,32]}
+{"en":"Divine Orb","ko":"신성한 오브","slots":9,"count":10,"runes":[29,28,32,25,13,19,9,16,14]}
+{"en":"Perfect Exalted Orb","ko":"완벽한 엑잘티드 오브","slots":9,"count":3,"runes":[7,25,28,6,26,30,32,29,9]}
+{"en":"Perfect Chaos Orb","ko":"완벽한 카오스 오브","slots":9,"count":3,"runes":[7,23,30,21,24,32,3,25,17]}
+{"en":"Hinekora's Lock","ko":"히네코라의 머리카락","slots":9,"count":1,"runes":[20,32,27,15,26,25,31,29,26]}
+{"en":"Mirror of Kalandra","ko":"칼란드라의 거울","slots":9,"count":1,"runes":[32,20,31,30,29,28,26,24,6]}
+{"en":"Olroth's Boon","ko":"올로스의 은혜","slots":10,"count":1,"runes":[30,22,32,16,1,15,7,11,31,26]}
+{"en":"Vorana's Boon","ko":"보라나의 은혜","slots":10,"count":1,"runes":[29,22,32,16,9,18,14,11,31,26]}
+{"en":"Uhtred's Boon","ko":"우트레드의 은혜","slots":10,"count":1,"runes":[27,22,32,16,2,28,8,11,31,26]}
+{"en":"Medved's Boon","ko":"메드베드의 은혜","slots":10,"count":1,"runes":[21,22,32,16,21,17,25,11,31,26]}
+{"en":"Aldur's Legacy","ko":"알두르의 유산","slots":10,"count":1,"runes":[19,22,32,16,0,29,24,11,31,26]}
+{"en":"Perfect Flux","ko":"완벽한 유동체","slots":8,"count":1,"runes":[22,20,30,25,32,31,19,2]}
+{"en":"Thaumaturgic Flux (Level 5)","ko":"마석학 유동체 (5레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 6)","ko":"마석학 유동체 (6레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 7)","ko":"마석학 유동체 (7레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 8)","ko":"마석학 유동체 (8레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 9)","ko":"마석학 유동체 (9레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 10)","ko":"마석학 유동체 (10레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 11)","ko":"마석학 유동체 (11레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 12)","ko":"마석학 유동체 (12레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 13)","ko":"마석학 유동체 (13레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 14)","ko":"마석학 유동체 (14레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 15)","ko":"마석학 유동체 (15레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 16)","ko":"마석학 유동체 (16레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 17)","ko":"마석학 유동체 (17레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 18)","ko":"마석학 유동체 (18레벨)","slots":3,"count":1,"runes":[24,27,6]}
+{"en":"Thaumaturgic Flux (Level 19)","ko":"마석학 유동체 (19레벨)","slots":5,"count":1,"runes":[4,24,27,5,8]}
+{"en":"Thaumaturgic Flux (Level 20)","ko":"마석학 유동체 (20레벨)","slots":6,"count":1,"runes":[4,24,27,6,8,30]}

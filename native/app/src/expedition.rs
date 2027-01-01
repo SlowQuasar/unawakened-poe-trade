@@ -14,9 +14,11 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use crate::coins::{self, unix_time};
 use crate::combinations::{self, AREA, Names, Picture, Reader, Row};
+use crate::gems;
 use crate::platform::{self, Labels};
+use crate::runes::{self, About, Rating, Why};
 use crate::settings::{self, t};
-use crate::ui::tags::{Brush, Tag, Tags};
+use crate::ui::tags::{Brush, Line, Tag, Tags};
 use crate::worker;
 
 /// The lists of poe.ninja that have rewards.
@@ -26,6 +28,8 @@ const AGE: u64 = 10 * 60;
 const LATE: u64 = 90 * 60;
 /// How often to look whether the list is still there, while the prices are on the screen.
 const LOOK: Duration = Duration::from_millis(300);
+/// How often, and how many times, to read a list again that has lines nobody could read.
+const AGAIN: (Duration, u32) = (Duration::from_millis(900), 5);
 /// How often to look at the mouse meanwhile. A click is longer than that.
 const MOUSE: Duration = Duration::from_millis(30);
 /// The book that has the list: left, top, right and bottom, like `AREA`.
@@ -54,7 +58,7 @@ pub fn spawn(view: worker::Shared, prices: coins::Shared) {
         return;
     }
     let work = move || {
-        let mut work = Work { view, prices, reader: None, brush: None, shown: None };
+        let mut work = Work { view, prices, gems: Default::default(), reader: None, brush: None, shown: None };
         let (mut looked, mut was_down) = (Instant::now(), true);
         loop {
             match messages.recv_timeout(if work.shown.is_some() { MOUSE } else { REST }) {
@@ -93,6 +97,8 @@ struct Shown {
     picture: Picture,
     rows: Vec<Row>,
     names: Names,
+    /// When it was read, and how often that was tried while it stayed the same.
+    read: (Instant, u32),
     /// What is on the screen now.
     tags: Option<Tags>,
 }
@@ -100,6 +106,7 @@ struct Shown {
 struct Work {
     view: worker::Shared,
     prices: coins::Shared,
+    gems: gems::Shared,
     /// Both are made when they are needed first.
     reader: Option<Reader>,
     brush: Option<Brush>,
@@ -119,6 +126,7 @@ impl Work {
 
     fn hide(&mut self) {
         if self.shown.take().is_some() {
+            self.gems.lock().unwrap().forget_wanted();
             platform::show_labels(None);
         }
     }
@@ -131,10 +139,10 @@ impl Work {
         let missing = t("열려 있는 룬형태 조합이 없습니다.", "No rune combinations are open.");
         let game = platform::game_area().ok_or(missing)?;
         let english = settings::with(|settings| settings.english);
-        if self.reader.as_ref().is_none_or(|reader| reader.english() != english) {
-            self.reader = Reader::new(english);
-        }
-        let reader = self.reader.as_ref().ok_or(t("Windows에 한국어 글자 인식 기능이 없습니다.", "Windows cannot read text on the screen."))?;
+        let reader = match self.reader.take() {
+            Some(reader) if reader.english() == english => self.reader.insert(reader),
+            _ => self.reader.insert(Reader::new(english)),
+        };
         let scale = combinations::scale(game.bottom - game.top);
         let [left, top, right, bottom] = AREA.map(|side| (side * scale).round() as i32);
         let picture = look_at(game, [left, top, right, bottom], scale).ok_or(t("게임 화면을 읽지 못했습니다.", "Cannot see the game."))?;
@@ -143,7 +151,7 @@ impl Work {
             return Err(missing);
         }
         let names = picture.names(&rows);
-        Ok(Shown { game, picture, rows, names, tags: None })
+        Ok(Shown { game, picture, rows, names, read: (Instant::now(), 1), tags: None })
     }
 
     /// Follows the list: it can be closed, scrolled, or show other combinations.
@@ -155,6 +163,8 @@ impl Work {
             let part = [columns.start as i32, top + lines.start as i32, columns.end as i32, top + lines.end as i32];
             look_at(shown.game, part, shown.picture.scale).is_some_and(|now| !shown.picture.changed(&now, &shown.names))
         };
+        let unread = |rows: &[Row]| rows.iter().filter(|row| row.reward.is_none()).count();
+        let (missing, (time, times)) = (unread(&shown.rows), shown.read);
         if !same {
             match self.read() {
                 Ok(new) => {
@@ -162,6 +172,15 @@ impl Work {
                     self.shown = Some(Shown { tags, ..new });
                 }
                 Err(_) => return self.hide(),
+            }
+        } else if missing > 0 && times < AGAIN.1 && time.elapsed() >= AGAIN.0 {
+            // It may have been read while the list was still appearing.
+            let new = self.read().ok().filter(|new| unread(&new.rows) < missing);
+            if let Some(shown) = &mut self.shown {
+                if let Some(new) = new {
+                    (shown.picture, shown.rows, shown.names) = (new.picture, new.rows, new.names);
+                }
+                shown.read = (Instant::now(), times + 1);
             }
         }
         self.draw();
@@ -171,7 +190,10 @@ impl Work {
         let Some(shown) = &mut self.shown else { return };
         let league = self.view.lock().unwrap().public_league().filter(|(game, _)| *game == Game::Poe2).map(|(_, league)| league);
         let mut prices = self.prices.lock().unwrap();
-        let (mut time, mut waiting) = (None::<u64>, false);
+        let mut gems = self.gems.lock().unwrap();
+        let (mut time, mut gem_time, mut waiting) = (None::<u64>, None::<u64>, false);
+        let oldest = |all: &mut Option<u64>, time: u64| *all = Some(all.map_or(time, |known| known.min(time)));
+        let host = settings::with(|settings| settings.host());
         let worth: Vec<Worth> = match &league {
             None => vec![Worth::Nothing; shown.rows.len()],
             Some(league) => {
@@ -180,26 +202,47 @@ impl Work {
                 waiting = !failed && !known.older(&KINDS, 0, u64::MAX).is_empty();
                 let worth = |row: &Row| {
                     let Some(reward) = &row.reward else { return Worth::Unread };
+                    if let Some(gem) = &reward.gem {
+                        let price = gems.price(host, league, gem);
+                        // Without the rates of the currencies nobody can say what it costs.
+                        let (Some(price), Some(exalted)) = (price, known.worth("exalted")) else {
+                            return if failed { Worth::Nothing } else { Worth::Waiting };
+                        };
+                        oldest(&mut gem_time, price.time);
+                        return match price.divine {
+                            Some(divine) => Worth::Price { divine, exalted: divine / exalted, count: 1, doubtful: price.doubtful() },
+                            None if price.unsold() => Worth::Unsold,
+                            None => Worth::Nothing,
+                        };
+                    }
                     let Some(price) = known.price(&reward.name) else { return if waiting { Worth::Waiting } else { Worth::Nothing } };
-                    time = Some(time.map_or(price.time, |time| time.min(price.time)));
+                    oldest(&mut time, price.time);
                     let count = f64::from(reward.count);
                     Worth::Price { divine: price.divine * count, exalted: price.exalted * count, count: reward.count, doubtful: price.doubtful() }
                 };
                 shown.rows.iter().map(worth).collect()
             }
         };
-        drop(prices);
-        let age = time.map(|time| unix_time().saturating_sub(time));
-        let head = match (&league, age) {
-            (None, _) => t("이 리그는 시세가 없습니다", "no prices for this league").to_owned(),
-            (_, Some(age)) => head(age, local_minutes()),
-            _ if waiting => t("시세 받는 중…", "getting prices…").to_owned(),
+        let problem = gems.failed().filter(|_| worth.contains(&Worth::Waiting)).map(|reason| format!("{} ({reason})", t("젬 시세 실패", "no gem prices")));
+        drop((prices, gems));
+        if let Some(league) = &league && !waiting {
+            let gems = shown.rows.iter().filter_map(|row| row.reward.as_ref()?.gem.as_ref());
+            let others = self.reader.iter().flat_map(Reader::gems);
+            gems::look_up(&self.gems, &self.prices, league, gems, others);
+        }
+        let old = |time: Option<u64>| time.map(|time| unix_time().saturating_sub(time));
+        let (age, gem_age) = (old(time), old(gem_time));
+        let head = match &league {
+            None => t("이 리그는 시세가 없습니다", "no prices for this league").to_owned(),
+            _ if problem.is_some() => problem.clone().unwrap_or_default(),
+            _ if age.is_some() || gem_age.is_some() => head(age, gem_age, local_minutes()),
+            _ if waiting || worth.contains(&Worth::Waiting) => t("시세 받는 중…", "getting prices…").to_owned(),
             _ => t("시세를 받지 못했습니다", "no prices").to_owned(),
         };
         let scale = shown.picture.scale;
         let top = (AREA[1] * scale).round();
-        let middles = shown.rows.iter().map(|row| top + (row.lines.start + row.lines.end) as f32 / 2.0);
-        let tags = Tags { scale, lines: middles.zip(tags(&worth)).collect(), head, late: age.is_some_and(|age| age > LATE) };
+        let (lines, advice) = lines(&shown.rows, &worth, top, !waiting);
+        let tags = Tags { scale, lines, head, advice, late: problem.is_some() || age.is_some_and(|age| age > LATE) };
         if shown.tags.as_ref() == Some(&tags) {
             return;
         }
@@ -237,6 +280,8 @@ enum Worth {
     /// All of them together.
     Price { divine: f64, exalted: f64, count: u32, doubtful: bool },
     Nothing,
+    /// It can be traded, but nobody does.
+    Unsold,
     Waiting,
     Unread,
 }
@@ -256,10 +301,57 @@ fn tags(worth: &[Worth]) -> Vec<Tag> {
                 Tag::Price { amount, currency, count: *count, doubtful: *doubtful, best: priced > 1 && sure(one) == Some(most) }
             }
             Worth::Nothing => Tag::Unpriced,
+            Worth::Unsold => Tag::Unsold,
             Worth::Waiting => Tag::Waiting,
             Worth::Unread => Tag::Unread,
         })
         .collect()
+}
+
+/// What to write beside each line, and above them which one to choose. `top`: where the picture with the
+/// rows starts. `advise`: the prices are known as far as they ever will be.
+fn lines(rows: &[Row], worth: &[Worth], top: f32, advise: bool) -> (Vec<Line>, Vec<String>) {
+    let english = settings::with(|settings| settings.english);
+    let about: Vec<Option<About>> = rows.iter().map(|row| runes::about(row.carried?, english)).collect();
+    let sure = |worth: &Worth| match worth {
+        Worth::Price { divine, doubtful: false, .. } => Some(*divine),
+        _ => None,
+    };
+    let known: Vec<_> = worth.iter().zip(&about).map(|(worth, about)| (sure(worth), about.as_ref().map(|about| about.rating))).collect();
+    let choice = runes::advise(&known).filter(|_| advise);
+    let title = |index: usize| rows[index].reward.as_ref().map_or("?", |reward| reward.title.as_str());
+    let name = |index: usize| about[index].as_ref().map_or("", |about| about.name.as_str());
+    let text = choice.map(|(index, why)| {
+        let (title, rune) = (title(index), name(index));
+        let why = match why {
+            Why::Reward => t("보상이 1 신성한 오브 이상입니다", "worth a divine orb or more").to_owned(),
+            Why::Rune => t("#이 이후 유적에도 이어집니다", "the # is carried on").replace('#', rune),
+            Why::Price => t("이어 갈 만한 룬이 없어 보상이 낫습니다", "no rune is worth carrying on").to_owned(),
+        };
+        format!("{}: {title} — {why}", t("추천", "Choose"))
+    });
+    // Nobody can see here which runes are carried on already, and the same one again does nothing.
+    let other = choice.filter(|(_, why)| *why == Why::Rune).map(|(index, _)| {
+        let rune = name(index);
+        let without: Vec<_> = known.iter().enumerate().map(|(line, (worth, rating))| (*worth, if name(line) == rune { rating.map(|_| Rating::Plain) } else { *rating })).collect();
+        let text = match runes::advise(&without) {
+            None => t("#은 중복 안 됨", "# does not stack").to_owned(),
+            Some((other, _)) if other == index => t("#은 중복 안 됨 · 이미 있어도 이 줄이 낫습니다", "# does not stack · this line is still the best").to_owned(),
+            Some((other, Why::Rune)) => format!("{} → {} ({})", t("#은 중복 안 됨 · 이미 있으면", "# does not stack · if you have it"), title(other), name(other)),
+            // At the end there is nothing to carry it on to.
+            Some((other, _)) => format!("{} → {}", t("#은 중복 안 됨 · 이미 있거나 마지막 유적이면", "# does not stack · if you have it, or at the last remnant"), title(other)),
+        };
+        text.replace('#', rune)
+    });
+    let text = text.into_iter().chain(other).collect();
+    let lines = rows.iter().zip(tags(worth)).zip(about).enumerate().map(|(index, ((row, tag), rune))| {
+        let advice = choice.filter(|(chosen, _)| *chosen == index).map(|(_, why)| match why {
+            Why::Rune => t("추천", "choose"),
+            Why::Reward | Why::Price => t("보상 추천", "take the reward"),
+        });
+        Line { middle: top + (row.lines.start + row.lines.end) as f32 / 2.0, tag, rune, advice }
+    });
+    (lines.collect(), text)
 }
 
 /// Minutes since midnight.
@@ -268,13 +360,19 @@ fn local_minutes() -> u64 {
     u64::from(now.wHour) * 60 + u64::from(now.wMinute)
 }
 
-/// When the prices were fetched, `age` seconds ago.
-fn head(age: u64, now: u64) -> String {
-    let minutes = age / 60;
-    let day = 24 * 60;
-    let at = (now + day - minutes % day) % day;
-    let clock = format!("{:02}:{:02}", at / 60, at % 60);
+/// When the prices were fetched, in seconds ago. Those of gems are kept longer.
+fn head(age: Option<u64>, gems: Option<u64>, now: u64) -> String {
+    let clock = |age: u64| {
+        let day = 24 * 60;
+        let at = (now + day - age / 60 % day) % day;
+        format!("{:02}:{:02}", at / 60, at % 60)
+    };
     let korean = t("ko", "en") == "ko";
+    let (Some(age), None) = (age.or(gems), gems.filter(|_| age.is_some())) else {
+        let gems = clock(gems.unwrap_or_default());
+        return format!("{} · {} {gems}", head(age, None, now), t("젬", "gems"));
+    };
+    let (minutes, clock) = (age / 60, clock(age));
     match (minutes, korean) {
         (0, true) => format!("{clock} 시세 · 방금"),
         (0, false) => format!("{clock} · just now"),
@@ -334,6 +432,29 @@ mod tests {
     }
 
     #[test]
+    fn says_what_to_choose_instead_of_the_same_rune() {
+        // Opulent, Power, Moon
+        let (best, good, plain) = (Some(20), Some(32), Some(18));
+        let advice = |list: &[(&str, f64, Option<usize>)]| {
+            let rows: Vec<Row> = list.iter().map(|(title, _, carried)| {
+                let reward = combinations::Reward { name: title.to_string(), title: title.to_string(), count: 1, gem: None };
+                Row { lines: 0..50, reward: Some(reward), carried: *carried }
+            }).collect();
+            let worth: Vec<Worth> = list.iter().map(|(_, divine, _)| Worth::Price { divine: *divine, exalted: divine * 300.0, count: 1, doubtful: false }).collect();
+            lines(&rows, &worth, 0.0, true).1
+        };
+        let second = |list: &[(&str, f64, Option<usize>)]| advice(list).into_iter().nth(1);
+        assert_eq!(second(&[("A", 0.1, best), ("B", 0.2, good), ("C", 0.9, plain)]).unwrap(), "풍요 룬은 중복 안 됨 · 이미 있으면 → B (권능 룬)");
+        // Another line with the same rune is no way out.
+        assert_eq!(second(&[("A", 0.1, best), ("B", 0.05, best), ("C", 0.9, None)]).unwrap(), "풍요 룬은 중복 안 됨 · 이미 있거나 마지막 유적이면 → C");
+        assert_eq!(second(&[("A", 0.5, best), ("B", 0.05, plain)]).unwrap(), "풍요 룬은 중복 안 됨 · 이미 있어도 이 줄이 낫습니다");
+        // The reward was the reason, or there is nothing to choose.
+        assert_eq!(advice(&[("A", 0.1, best), ("B", 1.5, plain)]).len(), 1);
+        assert_eq!(advice(&[("A", 0.1, plain), ("B", 0.5, plain)]).len(), 1);
+        assert!(advice(&[("A", 0.1, None), ("B", 1.5, None)]).is_empty());
+    }
+
+    #[test]
     fn a_click_in_the_book_keeps_the_prices() {
         let game = RECT { left: 100, top: 50, right: 2660, bottom: 1490 };
         let scale = combinations::scale(1440);
@@ -346,10 +467,13 @@ mod tests {
 
     #[test]
     fn says_when_the_prices_came() {
-        assert_eq!(head(30, 9 * 60 + 45), "09:45 시세 · 방금");
-        assert_eq!(head(3 * 60 + 5, 9 * 60 + 45), "09:42 시세 · 3분 전");
-        assert_eq!(head(20 * 60, 10), "23:50 시세 · 20분 전");
-        assert_eq!(head(50 * 3600, 60), "23:00 시세 · 50시간 전");
+        let only = |age, now| head(Some(age), None, now);
+        assert_eq!(only(30, 9 * 60 + 45), "09:45 시세 · 방금");
+        assert_eq!(only(3 * 60 + 5, 9 * 60 + 45), "09:42 시세 · 3분 전");
+        assert_eq!(only(20 * 60, 10), "23:50 시세 · 20분 전");
+        assert_eq!(only(50 * 3600, 60), "23:00 시세 · 50시간 전");
+        assert_eq!(head(Some(3 * 60), Some(65 * 60), 9 * 60 + 45), "09:42 시세 · 3분 전 · 젬 08:40");
+        assert_eq!(head(None, Some(65 * 60), 9 * 60 + 45), "08:40 시세 · 1시간 전");
     }
 
     /// Everything after the key, with a picture of the game on the screen instead of the game.
@@ -357,7 +481,7 @@ mod tests {
     #[test]
     fn draws_the_prices_beside_the_list() {
         let Some(dir) = std::env::var_os("SNAPSHOT_DIR") else { return };
-        let Some(reader) = Reader::new(false) else { return };
+        let reader = Reader::new(false);
         let picture = combinations::tests::sample();
         let rows = reader.read(&picture);
         let divine = [0.021, 0.056, 0.0158, 0.0126, 0.0042, 0.02, 0.0713, 0.0252, 0.101];
@@ -367,11 +491,30 @@ mod tests {
             7 => Worth::Price { divine: *divine, exalted: divine * 331.0, count: 1, doubtful: true },
             _ => Worth::Price { divine: *divine, exalted: divine * 331.0, count: rows[index].reward.as_ref().unwrap().count, doubtful: false },
         }).collect();
-        let lines = rows.iter().map(|row| AREA[1] + (row.lines.start + row.lines.end) as f32 / 2.0).zip(tags(&worth)).collect();
+        let (beside, advice) = lines(&rows, &worth, AREA[1], true);
         let started = std::time::Instant::now();
-        let drawn = Brush::new().draw(&Tags { scale: 1.0, lines, head: head(185, 585), late: false });
+        let drawn = Brush::new().draw(&Tags { scale: 1.0, lines: beside, head: head(Some(185), Some(3900), 585), advice, late: false });
         println!("first drawing took {:?}", started.elapsed());
-        let (width, height) = (900, 750);
+        save(&dir, "expedition.png", &picture, &drawn, 900);
+
+        // The same in a larger window, with a rune that is worth more than the rewards.
+        let picture = combinations::tests::carried();
+        let rows = reader.read(&picture);
+        let worth: Vec<_> = [(0.0011, true), (0.029, false), (0.061, false), (0.0515, false), (0.0029, true), (0.0247, false), (0.0084, false)].iter().zip(&rows).map(|((divine, doubtful), row)| {
+            Worth::Price { divine: *divine, exalted: divine * 331.0, count: row.reward.as_ref().unwrap().count, doubtful: *doubtful }
+        }).collect();
+        let (beside, advice) = lines(&rows, &worth, (AREA[1] * picture.scale).round(), true);
+        assert_eq!(advice, ["추천: 통제의 고대 룬 — 풍요 룬이 이후 유적에도 이어집니다", "풍요 룬은 중복 안 됨 · 이미 있거나 마지막 유적이면 → 해방의 룬"]);
+        assert_eq!(beside.iter().map(|line| line.advice).collect::<Vec<_>>(), [Some("추천"), None, None, None, None, None, None]);
+        let drawn = Brush::new().draw(&Tags { scale: picture.scale, lines: beside, head: head(Some(185), None, 585), advice, late: false });
+        save(&dir, "expedition-carried.png", &picture, &drawn, 1900);
+    }
+
+    /// Writes the tags over the picture, which starts at the top of `AREA`.
+    fn save(dir: &std::ffi::OsStr, name: &str, picture: &Picture, drawn: &crate::ui::tags::Drawn, width: usize) {
+        // The advice can start above it.
+        let above = (40.0 * picture.scale) as usize;
+        let (height, start) = (picture.height + above, (AREA[1] * picture.scale).round() as i32 - above as i32);
         let mut bytes = vec![40u8; width * height * 3];
         let mut put = |x: i32, y: i32, pixel: u32| {
             if (0..width as i32).contains(&x) && (0..height as i32).contains(&y) {
@@ -380,19 +523,52 @@ mod tests {
             }
         };
         for (index, pixel) in picture.pixels.iter().enumerate() {
-            put((index % picture.width) as i32, (index / picture.width) as i32, *pixel);
+            put((index % picture.width) as i32, (index / picture.width + above) as i32, *pixel);
         }
         for [left, top, right, bottom] in &drawn.parts {
             for y in *top..*bottom {
                 for x in *left..*right {
-                    put(x + drawn.corner[0], y + drawn.corner[1] - AREA[1] as i32, drawn.pixels[y as usize * drawn.size[0] + x as usize]);
+                    put(x + drawn.corner[0], y + drawn.corner[1] - start, drawn.pixels[y as usize * drawn.size[0] + x as usize]);
                 }
             }
         }
-        let file = std::fs::File::create(std::path::Path::new(&dir).join("expedition.png")).unwrap();
+        let file = std::fs::File::create(std::path::Path::new(dir).join(name)).unwrap();
         let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width as u32, height as u32);
         encoder.set_color(png::ColorType::Rgb);
         encoder.write_header().unwrap().write_image_data(&bytes).unwrap();
+    }
+
+    /// The tags are on the screen when it is read again. If they covered a line, they would jump about.
+    #[test]
+    fn the_tags_do_not_disturb_the_reading() {
+        let reader = Reader::new(false);
+        for mut picture in [combinations::tests::sample(), combinations::tests::two_lines(), combinations::tests::carried()] {
+            let before = reader.read(&picture);
+            assert!(before.len() >= 7 && before.iter().all(|row| row.reward.is_some()));
+            let scale = picture.scale;
+            let top = (AREA[1] * scale).round();
+            let price = Tag::Price { amount: 1234.5, currency: "divine", count: 10, doubtful: true, best: true };
+            let (mut lines, advice) = lines(&before, &vec![Worth::Nothing; before.len()], top, true);
+            lines.iter_mut().for_each(|line| line.tag = price.clone());
+            let drawn = Brush::new().draw(&Tags { scale, lines, head: head(Some(185), Some(3900), 585), advice, late: false });
+            let first = before[0].lines.start as i32;
+            let mut covered = 0;
+            for [left, upper, right, bottom] in &drawn.parts {
+                for y in *upper..*bottom {
+                    for x in *left..*right {
+                        let (at_x, at_y) = (x + drawn.corner[0], y + drawn.corner[1] - top as i32);
+                        if (0..picture.width as i32).contains(&at_x) && (0..picture.height as i32).contains(&at_y) {
+                            assert!(at_y < first, "covers the line at {at_y}");
+                            picture.pixels[at_y as usize * picture.width + at_x as usize] = drawn.pixels[y as usize * drawn.size[0] + x as usize];
+                            covered += 1;
+                        }
+                    }
+                }
+            }
+            assert!(covered > 0);
+            let read = |rows: Vec<Row>| rows.into_iter().map(|row| (row.lines, row.reward, row.carried)).collect::<Vec<_>>();
+            assert_eq!(read(reader.read(&picture)), read(before));
+        }
     }
 
     /// Takes a picture of whatever is on the screen and throws it away.
