@@ -166,7 +166,8 @@ impl Tags {
                 continue;
             }
             let wide: f32 = texts.iter().map(|text| text.size().x + size(9.0)).sum();
-            let place = Rect::from_min_size(pos2(size(RUNE) - corner.x, top), vec2((wide + size(9.0)).ceil(), size(41.0)));
+            let left = if rune.is_some() { size(RUNE) - corner.x } else { place.right() + size(8.0) };
+            let place = Rect::from_min_size(pos2(left, top), vec2((wide + size(9.0)).ceil(), size(41.0)));
             painter.rect_filled(place, edge, BAR);
             let line = if advice.is_some() { Stroke::new(size(2.0).max(1.0), WARNING) } else { Stroke::new(1.0, BUTTON) };
             painter.rect_stroke(place, edge, line, StrokeKind::Inside);

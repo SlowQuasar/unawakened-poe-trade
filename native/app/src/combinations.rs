@@ -715,6 +715,11 @@ pub mod tests {
         open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../samples/ko/poe2/rune-combinations-carried.png"))
     }
 
+    /// One that carries on the rune of its first slot, which was there from the start.
+    pub fn same() -> Picture {
+        open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../samples/ko/poe2/rune-combinations-same.png"))
+    }
+
     #[test]
     fn sees_which_rune_is_carried_on() {
         let reader = Reader::new(false);
@@ -723,6 +728,10 @@ pub mod tests {
         assert_eq!(rows.iter().map(name).collect::<Vec<_>>(), [Some("풍요 룬"), Some("달 룬"), Some("생명 룬"), Some("화산의 룬"), None, None, None].map(|name| name.map(String::from)));
         let titles: Vec<_> = rows.into_iter().map(|row| row.reward.map_or(String::new(), |reward| format!("{}x {}", reward.count, reward.title))).collect();
         assert_eq!(titles, ["1x 통제의 고대 룬", "1x 축적의 룬", "1x 해방의 룬", "1x 사냥의 룬", "1x 마석학 유동체 (18레벨)", "1x 적응형 합금", "3x 제왕의 오브"]);
+        let rows = reader.read(&same());
+        assert_eq!(rows.iter().map(name).collect::<Vec<_>>(), vec![Some("맹독성 룬".to_owned()); 7]);
+        let titles: Vec<_> = rows.into_iter().map(|row| row.reward.map_or(String::new(), |reward| reward.title)).collect();
+        assert_eq!(titles, ["부패의 고대 룬", "발견의 고대 룬", "산산조각의 고대 룬", "거신의 고대 룬", "기계 장치의 고대 룬", "기폭의 고대 룬", "고유 장신구"]);
         // These have no such slot.
         assert!(reader.read(&two_lines()).iter().all(|row| row.carried.is_none()));
     }

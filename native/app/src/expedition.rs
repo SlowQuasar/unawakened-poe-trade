@@ -312,24 +312,35 @@ fn tags(worth: &[Worth]) -> Vec<Tag> {
 /// rows starts. `advise`: the prices are known as far as they ever will be.
 fn lines(rows: &[Row], worth: &[Worth], top: f32, advise: bool) -> (Vec<Line>, Vec<String>) {
     let english = settings::with(|settings| settings.english);
-    let about: Vec<Option<About>> = rows.iter().map(|row| runes::about(row.carried?, english)).collect();
-    let sure = |worth: &Worth| match worth {
-        Worth::Price { divine, doubtful: false, .. } => Some(*divine),
+    let mut about: Vec<Option<About>> = rows.iter().map(|row| runes::about(row.carried?, english)).collect();
+    // The rune that was there from the start is in every line, so it makes no difference.
+    let same = about.first().cloned().flatten().filter(|first| about.len() > 1 && about.iter().all(|about| about.as_ref() == Some(first)));
+    // A doubtful price is better than none, if there are no others.
+    let guess = !worth.iter().any(|worth| matches!(worth, Worth::Price { doubtful: false, .. }));
+    let price = |worth: &Worth| match worth {
+        Worth::Price { divine, doubtful, .. } if guess || !doubtful => Some(*divine),
         _ => None,
     };
-    let known: Vec<_> = worth.iter().zip(&about).map(|(worth, about)| (sure(worth), about.as_ref().map(|about| about.rating))).collect();
+    let rating = |about: &About| if same.is_some() { Rating::Plain } else { about.rating };
+    let known: Vec<_> = worth.iter().zip(&about).map(|(worth, about)| (price(worth), about.as_ref().map(rating))).collect();
+    if same.is_some() {
+        about.fill(None);
+    }
     let choice = runes::advise(&known).filter(|_| advise);
     let title = |index: usize| rows[index].reward.as_ref().map_or("?", |reward| reward.title.as_str());
     let name = |index: usize| about[index].as_ref().map_or("", |about| about.name.as_str());
     let text = choice.map(|(index, why)| {
         let (title, rune) = (title(index), name(index));
-        let why = match why {
-            Why::Reward => t("보상이 1 신성한 오브 이상입니다", "worth a divine orb or more").to_owned(),
-            Why::Rune => t("#이 이후 유적에도 이어집니다", "the # is carried on").replace('#', rune),
-            Why::Price => t("이어 갈 만한 룬이 없어 보상이 낫습니다", "no rune is worth carrying on").to_owned(),
+        let doubt = if guess && why != Why::Rune { t(" (시세 불확실)", " (doubtful prices)") } else { "" };
+        let why = match (why, &same) {
+            (_, Some(same)) => t("어느 줄이든 #이 이어지니 비싼 보상이 낫습니다", "all carry on the #, so the reward decides").replace('#', &same.name),
+            (Why::Reward, _) => t("보상이 1 신성한 오브 이상입니다", "worth a divine orb or more").to_owned(),
+            (Why::Rune, _) => t("#이 이후 유적에도 이어집니다", "the # is carried on").replace('#', rune),
+            (Why::Price, _) => t("이어 갈 만한 룬이 없어 보상이 낫습니다", "no rune is worth carrying on").to_owned(),
         };
-        format!("{}: {title} — {why}", t("추천", "Choose"))
+        format!("{}: {title} — {why}{doubt}", t("추천", "Choose"))
     });
+    let text = text.or_else(|| Some(t("어느 줄이든 #이 이어집니다", "All carry on the #").replace('#', &same.as_ref()?.name)));
     // Nobody can see here which runes are carried on already, and the same one again does nothing.
     let other = choice.filter(|(_, why)| *why == Why::Rune).map(|(index, _)| {
         let rune = name(index);
@@ -455,6 +466,33 @@ mod tests {
     }
 
     #[test]
+    fn the_same_rune_in_every_line_is_said_once() {
+        let row = |title: &str, carried| {
+            let reward = combinations::Reward { name: title.into(), title: title.into(), count: 1, gem: None };
+            Row { lines: 0..50, reward: Some(reward), carried }
+        };
+        let price = |divine: f64, doubtful| Worth::Price { divine, exalted: divine * 300.0, count: 1, doubtful };
+        // Toxic, Opulent
+        let (toxic, best) = (Some(9), Some(20));
+        let rows = [row("A", toxic), row("B", toxic), row("C", toxic)];
+        let (shown, advice) = lines(&rows, &[price(0.004, true), price(0.02, true), Worth::Nothing], 0.0, true);
+        assert_eq!(advice, ["추천: B — 어느 줄이든 맹독성 룬이 이어지니 비싼 보상이 낫습니다 (시세 불확실)"]);
+        assert!(shown.iter().all(|line| line.rune.is_none()));
+        assert_eq!(shown.iter().map(|line| line.advice).collect::<Vec<_>>(), [None, Some("보상 추천"), None]);
+        // A price that is certain is better than a higher one that is not.
+        assert_eq!(lines(&rows, &[price(0.004, false), price(0.02, true), Worth::Nothing], 0.0, true).1, ["추천: A — 어느 줄이든 맹독성 룬이 이어지니 비싼 보상이 낫습니다"]);
+        assert_eq!(lines(&rows, &[Worth::Nothing, Worth::Nothing, Worth::Unread], 0.0, true).1, ["어느 줄이든 맹독성 룬이 이어집니다"]);
+        // Even the best rune is no reason to take one of them.
+        let rows = [row("A", best), row("B", best)];
+        assert_eq!(lines(&rows, &[price(0.1, false), price(0.2, false)], 0.0, true).1, ["추천: B — 어느 줄이든 풍요 룬이 이어지니 비싼 보상이 낫습니다"]);
+        // One that carries nothing on makes a difference.
+        let rows = [row("A", best), row("B", None)];
+        let (shown, advice) = lines(&rows, &[price(0.1, true), price(0.2, true)], 0.0, true);
+        assert!(shown[0].rune.is_some() && shown[0].advice == Some("추천"));
+        assert_eq!(advice[0], "추천: A — 풍요 룬이 이후 유적에도 이어집니다");
+    }
+
+    #[test]
     fn a_click_in_the_book_keeps_the_prices() {
         let game = RECT { left: 100, top: 50, right: 2660, bottom: 1490 };
         let scale = combinations::scale(1440);
@@ -508,6 +546,16 @@ mod tests {
         assert_eq!(beside.iter().map(|line| line.advice).collect::<Vec<_>>(), [Some("추천"), None, None, None, None, None, None]);
         let drawn = Brush::new().draw(&Tags { scale: picture.scale, lines: beside, head: head(Some(185), None, 585), advice, late: false });
         save(&dir, "expedition-carried.png", &picture, &drawn, 1900);
+
+        // The first slot, which is the same in every line, and rewards that hardly anybody trades.
+        let picture = combinations::tests::same();
+        let rows = reader.read(&picture);
+        let mut worth: Vec<_> = [1.3, 7.3, 2.6, 1.2, 2.3, 2.3].map(|exalted| Worth::Price { divine: exalted / 331.0, exalted, count: 1, doubtful: true }).into();
+        worth.push(Worth::Nothing);
+        let (beside, advice) = lines(&rows, &worth, (AREA[1] * picture.scale).round(), true);
+        assert_eq!(advice, ["추천: 발견의 고대 룬 — 어느 줄이든 맹독성 룬이 이어지니 비싼 보상이 낫습니다 (시세 불확실)"]);
+        let drawn = Brush::new().draw(&Tags { scale: picture.scale, lines: beside, head: head(Some(485), None, 1235), advice, late: false });
+        save(&dir, "expedition-same.png", &picture, &drawn, 2100);
     }
 
     /// Writes the tags over the picture, which starts at the top of `AREA`.
@@ -542,7 +590,7 @@ mod tests {
     #[test]
     fn the_tags_do_not_disturb_the_reading() {
         let reader = Reader::new(false);
-        for mut picture in [combinations::tests::sample(), combinations::tests::two_lines(), combinations::tests::carried()] {
+        for mut picture in [combinations::tests::sample(), combinations::tests::two_lines(), combinations::tests::carried(), combinations::tests::same()] {
             let before = reader.read(&picture);
             assert!(before.len() >= 7 && before.iter().all(|row| row.reward.is_some()));
             let scale = picture.scale;
