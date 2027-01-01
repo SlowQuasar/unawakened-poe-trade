@@ -15,7 +15,7 @@ use crate::coins;
 use crate::filters::Filters;
 use crate::login;
 use crate::platform::{self, Event};
-use crate::quotes::{self, LeftOut, Prediction, Prices, Wanted};
+use crate::quotes::{self, LeftOut, Prediction, Prices, Values, Wanted};
 use crate::settings::{self, Tool, t};
 
 #[derive(Default)]
@@ -66,6 +66,8 @@ pub struct View {
     pub wanted: Wanted,
     pub prices: Prices,
     pub prediction: Option<Prediction>,
+    /// What the prices of the listings come to.
+    pub values: Values,
     /// The currency that the user wants to see offers in. None: the one that fits the price.
     pub pay: Option<&'static str>,
 }
@@ -648,8 +650,11 @@ impl Worker {
                 let view = view.lock().unwrap();
                 (view.wanted.clone(), view.revision)
             };
-            let prices = wanted.prices(economy);
+            let (prices, values) = (wanted.prices(economy), Values::poe1(economy));
             let mut view = view.lock().unwrap();
+            if view.game == Some(Game::Poe1) && view.league.as_deref() == Some(league) {
+                view.values = values;
+            }
             if view.revision == revision && view.league.as_deref() == Some(league) {
                 view.prices = prices;
                 ctx.request_repaint();
@@ -710,6 +715,39 @@ impl Worker {
             }
             coins.price(&name).is_some()
         });
+    }
+
+    /// Learns what the prices of these listings come to. Only asks poe.ninja if one is in a currency that the
+    /// window does not show anyway.
+    fn refresh_values(&self, listings: &[Listing]) {
+        match self.public_league() {
+            None => self.update(|view| view.values = Values::default()),
+            Some((Game::Poe1, league)) => {
+                let cache = self.economy.lock().unwrap();
+                let list = cache.as_ref().filter(|(known, ..)| *known == league).and_then(|(.., list)| list.clone());
+                drop(cache);
+                let values = list.map_or_else(Values::default, |list| Values::poe1(&list));
+                self.update(|view| view.values = values);
+            }
+            Some((Game::Poe2, league)) => {
+                let mut cache = self.coins.lock().unwrap();
+                let now = coins::unix_time();
+                let known = cache.of(&league);
+                let rare = listings.iter().filter_map(|listing| listing.price.as_ref()).any(|price| !Values::common(&price.currency, true));
+                let kinds = if rare { known.older(&["Currency"], now, RATES_AGE.as_secs()) } else { vec![] };
+                let values = Values::poe2(known, now);
+                self.update(|view| view.values = values);
+                let (view, ctx, of) = (self.view.clone(), self.ctx.clone(), league.clone());
+                coins::fetch(&self.coins, cache, league, kinds, move |coins| {
+                    let mut view = view.lock().unwrap();
+                    if view.game == Some(Game::Poe2) && view.league.as_deref() == Some(&of) {
+                        view.values = Values::poe2(coins, coins::unix_time());
+                        ctx.request_repaint();
+                    }
+                    false
+                });
+            }
+        }
     }
 
     /// The price of the currency on the screen. Waits a moment for one that is being fetched.
@@ -907,6 +945,9 @@ impl Worker {
             }
             Err(error) => Err(error),
         };
+        if let Ok((_, listings)) = &result {
+            self.refresh_values(listings);
+        }
         self.update(|view| {
             view.finish(match result {
                 Ok((total, listings)) => Search::Done { total, page, listings },
@@ -1044,6 +1085,59 @@ mod tests {
         let mut jobs = VecDeque::from([tool(), Job::Search { exchange: true, again: false }, tool()]);
         drop_stale(&mut jobs);
         assert_eq!(jobs.len(), 2);
+    }
+
+    #[test]
+    fn listings_get_their_values_from_the_kept_prices() {
+        let (_, jobs) = std::sync::mpsc::channel();
+        let worker = Worker {
+            view: Shared::default(),
+            ctx: Context::default(),
+            client: client(),
+            source: source(),
+            rates: RateCache::default(),
+            economy: EconomyCache::default(),
+            coins: Default::default(),
+            data: None,
+            tags: None,
+            exchange_closed: false,
+            leagues: None,
+            given_up: None,
+            last_search: None,
+            jobs,
+            pending: VecDeque::new(),
+        };
+        let list = format!(
+            r#"{{"league":"Test","lists":{{"Currency":{{"time":{},"exalted":333.7,"chaos":18.66,"coins":{{"Orb of Chance":{{"tag":"chance","page":"","divine":0.086,"graph":[],"traded":900.0}}}}}}}}}}"#,
+            coins::unix_time(),
+        );
+        *worker.coins.lock().unwrap().of("Test") = serde_json::from_str(&list).unwrap();
+        let listing = |currency: &str| Listing {
+            price: Some(trade::Price { amount: 3.0, currency: currency.into() }),
+            account: String::new(),
+            indexed: String::new(),
+            item_level: None,
+            stack: 1,
+            name: None,
+            type_line: None,
+            mods: vec![],
+            online: None,
+            instant_buyout: true,
+        };
+        let listings = [listing("chance"), listing("exalted")];
+        let shown = || worker.view.lock().unwrap().values.common_price(listings[0].price.as_ref().unwrap());
+        worker.update(|view| (view.game, view.league) = (Some(Game::Poe2), Some("Test".into())));
+        worker.refresh_values(&listings);
+        assert!(shown().is_some_and(|(amount, currency)| (amount - 86.1).abs() < 0.1 && currency == "exalted"));
+        // The prices of the kept list are fresh, so nobody was asked.
+        assert!(!worker.coins.lock().unwrap().asking());
+        // No values of another league or game.
+        worker.update(|view| view.league = Some("Mine (PL1)".into()));
+        worker.refresh_values(&listings);
+        assert_eq!(shown(), None);
+        worker.update(|view| (view.game, view.league) = (Some(Game::Poe1), Some("Standard".into())));
+        worker.refresh_values(&listings);
+        assert_eq!(shown(), None);
     }
 
     #[test]

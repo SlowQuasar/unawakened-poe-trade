@@ -1,8 +1,10 @@
 //! Which poe.ninja price belongs to an item, and which other items are worth showing with it.
 
+use std::collections::HashMap;
+
 use core_types::StatLine;
 use item::{GameData, ParsedItem, Rarity};
-use trade::{CoinPrice, Economy, Estimate, Offer, PriceKey, Quote};
+use trade::{CoinPrice, Coins, Economy, Estimate, Offer, Price, PriceKey, Quote};
 
 use crate::poe1::has;
 
@@ -233,6 +235,70 @@ pub fn in_best_currency(chaos: f64, divine: Option<f64>) -> (f64, &'static str) 
     }
 }
 
+/// What prices in other currencies come to, so that they can be compared.
+#[derive(Clone, Debug, Default)]
+pub struct Values {
+    /// In divine orbs, by the name that the trade site uses.
+    divine: HashMap<String, f64>,
+    poe2: bool,
+}
+
+/// What a seller can ask for on the PoE1 trade site, and its English name.
+const PAID_IN: [(&str, &str); 15] = [
+    ("mirror", "Mirror of Kalandra"),
+    ("exalted", "Exalted Orb"),
+    ("annul", "Orb of Annulment"),
+    ("vaal", "Vaal Orb"),
+    ("regal", "Regal Orb"),
+    ("gcp", "Gemcutter's Prism"),
+    ("regret", "Orb of Regret"),
+    ("blessed", "Blessed Orb"),
+    ("scour", "Orb of Scouring"),
+    ("alch", "Orb of Alchemy"),
+    ("chance", "Orb of Chance"),
+    ("fusing", "Orb of Fusing"),
+    ("alt", "Orb of Alteration"),
+    ("chrome", "Chromatic Orb"),
+    ("jewellers", "Jeweller's Orb"),
+];
+
+impl Values {
+    pub fn poe1(economy: &Economy) -> Self {
+        let Some(divine) = economy.divine() else { return Self::default() };
+        let chaos = |name: &str| economy.find(&PriceKey { namespace: "ITEM".into(), name: name.into(), variant: None }).map(|quote| quote.chaos);
+        let others = PAID_IN.into_iter().filter_map(|(tag, name)| Some((tag.into(), chaos(name)? / divine)));
+        Self { divine: others.chain([("divine".into(), 1.0), ("chaos".into(), 1.0 / divine)]).collect(), poe2: false }
+    }
+
+    pub fn poe2(coins: &Coins, now: u64) -> Self {
+        Self { divine: coins.values(now, 24 * 60 * 60), poe2: true }
+    }
+
+    #[cfg(test)]
+    pub fn of(poe2: bool, divine: &[(&str, f64)]) -> Self {
+        Self { divine: divine.iter().map(|(tag, worth)| (tag.to_string(), *worth)).collect(), poe2 }
+    }
+
+    /// The window always shows what these cost.
+    pub fn common(currency: &str, poe2: bool) -> bool {
+        matches!(currency, "divine" | "chaos") || poe2 && currency == "exalted"
+    }
+
+    pub fn in_divine(&self, price: &Price) -> Option<f64> {
+        Some(self.divine.get(&price.currency)? * price.amount)
+    }
+
+    /// The same price in a common currency. None if it is in one already, or nobody knows.
+    pub fn common_price(&self, price: &Price) -> Option<(f64, &'static str)> {
+        if Self::common(&price.currency, self.poe2) {
+            return None;
+        }
+        let divine = self.in_divine(price)?;
+        let small = if self.poe2 { "exalted" } else { "chaos" };
+        Some(if divine > 0.94 { (divine, "divine") } else { (divine / self.divine.get(small)?, small) })
+    }
+}
+
 /// What this currency is paid with, in the order shown.
 pub fn paid_in(coin: &CoinPrice) -> Vec<&'static str> {
     // It is not paid with itself.
@@ -331,6 +397,43 @@ mod tests {
         let found = wanted(&fragment.unwrap());
         assert!(found.related.len() > 8 && found.related.iter().any(|(name, _)| name == "앗지리의 약속"), "{:?}", found.related);
         assert!(!found.is_empty());
+    }
+
+    #[test]
+    fn rare_currencies_get_a_common_price() {
+        let price = |amount, currency: &str| Price { amount, currency: currency.into() };
+        let text = r#"{"league":"Test","lists":{"Currency":{"time":1000,"exalted":333.7,"chaos":18.66,"coins":{
+            "Orb of Chance":{"tag":"chance","page":"","divine":0.086,"graph":[],"traded":41976.0},
+            "Mirror of Kalandra":{"tag":"mirror","page":"","divine":2000.0,"graph":[],"traded":3.0}}}}}"#;
+        let coins: Coins = serde_json::from_str(text).unwrap();
+        let poe2 = Values::poe2(&coins, 1000);
+        let (amount, currency) = poe2.common_price(&price(3.0, "chance")).unwrap();
+        assert!((amount - 86.1).abs() < 0.1 && currency == "exalted", "{amount} {currency}");
+        let (amount, currency) = poe2.common_price(&price(20.0, "chance")).unwrap();
+        assert!((amount - 1.72).abs() < 0.01 && currency == "divine");
+        // Common ones say enough, and nobody knows the others.
+        for (amount, currency) in [(3.0, "divine"), (70.0, "exalted"), (4.0, "chaos"), (1.0, "mirror"), (1.0, "unknown")] {
+            assert_eq!(poe2.common_price(&price(amount, currency)), None, "{currency}");
+        }
+        assert!(poe2.in_divine(&price(70.0, "exalted")).unwrap() < poe2.in_divine(&price(3.0, "chance")).unwrap());
+        // A day later it says nothing any more.
+        assert_eq!(Values::poe2(&coins, 1000 + 24 * 60 * 60).common_price(&price(3.0, "chance")), None);
+        let poe1 = Values::of(false, &[("divine", 1.0), ("chaos", 0.005), ("exalted", 0.1)]);
+        let (amount, currency) = poe1.common_price(&price(2.0, "exalted")).unwrap();
+        assert!((amount - 40.0).abs() < 1e-6 && currency == "chaos");
+        assert_eq!(Values::default().common_price(&price(3.0, "chance")), None);
+    }
+
+    #[test]
+    #[ignore = "one live request to poe.ninja"]
+    fn live_poe1_currencies() {
+        let values = Values::poe1(&Economy::fetch("Standard").unwrap());
+        for (tag, name) in PAID_IN {
+            println!("{name}: {:?}", values.common_price(&Price { amount: 1.0, currency: tag.into() }));
+        }
+        // The site leaves out some that are worth next to nothing.
+        let missing: Vec<_> = PAID_IN.iter().filter(|(tag, _)| !values.divine.contains_key(*tag)).collect();
+        assert!(missing.len() < 4, "{missing:?}");
     }
 
     #[test]

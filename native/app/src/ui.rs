@@ -511,7 +511,9 @@ mod tests {
                 traded: Some(16_700.0),
             });
             let prices = if game == Game::Poe1 { prices } else { quotes::Prices { coin, ..Default::default() } };
-            let view = View { game: Some(game), item: Some(item), filters, candidates, rates, prices, ..loaded(search) };
+            let values = [("divine", 1.0), ("exalted", 1.0 / 346.3), ("chaos", 1.0 / 21.2), ("annul", 0.41), ("chance", 0.086)];
+            let values = quotes::Values::of(game == Game::Poe2, &values);
+            let view = View { game: Some(game), item: Some(item), filters, candidates, rates, prices, values, ..loaded(search) };
             Overlay::new(Shared::new(view.into()), mpsc::channel().0)
         };
         for (name, game, data, file) in [
@@ -569,6 +571,18 @@ mod tests {
             let mut overlay = Overlay::new(Shared::new(view.into()), mpsc::channel().0);
             crate::snapshot::save("ring", &mut |ui| overlay.ui(ui), [575, 350], 1.25);
         }
+        // The site thinks that three orbs of chance are cheaper than 70 exalted orbs.
+        let mut overlay = load(Game::Poe2, "data/poe2/ko", "poe2/normal-tablet.txt");
+        let tablets = [(3.0, "chance", 81), (3.0, "chance", 80), (3.0, "chance", 79), (70.0, "exalted", 80), (4.0, "chaos", 80), (12.5, "chance", 82)];
+        let tablets = tablets.map(|(amount, currency, level)| Listing {
+            price: Some(Price { amount, currency: currency.into() }),
+            account: format!("계정#{level}{amount}{currency}"),
+            item_level: Some(level),
+            instant_buyout: true,
+            ..market().remove(0)
+        });
+        overlay.view.lock().unwrap().search = Search::Done { total: 10_000, page: String::new(), listings: tablets.into() };
+        crate::snapshot::save("tablet", &mut |ui| overlay.ui(ui), [575, 520], 1.25);
         let mut overlay = load(Game::Poe2, "data/poe2/ko", "poe2/currency-gnawed-rib.txt");
         overlay.view.lock().unwrap().search = Search::Done { total: 0, page: String::new(), listings: vec![] };
         {

@@ -129,6 +129,21 @@ impl Coins {
         }
     }
 
+    /// How many divine orbs one of each currency is worth, by the name that the trade site gives it. Leaves out
+    /// what is older than `age` seconds, and what hardly anybody trades.
+    pub fn values(&self, now: u64, age: u64) -> HashMap<String, f64> {
+        let fresh = |list: &&List| now.saturating_sub(list.time) < age && list.exalted > 0.0 && list.chaos > 0.0;
+        let mut values = HashMap::new();
+        for list in self.lists.values().filter(fresh) {
+            let sure = list.coins.values().filter(|coin| coin.traded.is_none_or(|traded| traded >= FEW) && coin.divine > 0.0);
+            values.extend(sure.map(|coin| (coin.tag.clone(), coin.divine)));
+        }
+        if let Some(list) = self.lists.values().filter(fresh).max_by_key(|list| list.time) {
+            values.extend([("divine", 1.0), ("exalted", 1.0 / list.exalted), ("chaos", 1.0 / list.chaos)].map(|(tag, worth)| (tag.into(), worth)));
+        }
+        values
+    }
+
     /// The lists to fetch for this item: its own if that is older than `age` seconds. An unknown item
     /// can be in any of them.
     pub fn outdated(&self, name: &str, now: u64, age: u64) -> Vec<&'static str> {
@@ -260,6 +275,19 @@ mod tests {
         let again = again.price("Omen of Bartering").unwrap();
         // Reading may round the last digit.
         assert!((again.exalted - price.exalted).abs() < 1e-9 && (again.tag, again.time) == (price.tag, price.time));
+    }
+
+    #[test]
+    fn values_what_is_fresh_and_traded() {
+        let mut coins = Coins::new("Test");
+        assert!(coins.values(1000, 60).is_empty());
+        coins.put("Ritual", List::read(LIST.replace("0.5", "500").as_bytes(), 1000).unwrap());
+        let values = coins.values(1059, 60);
+        assert_eq!((values.len(), values["divine"], values["chaos"], values["omen-of-bartering"]), (4, 1.0, 0.0625, 0.025));
+        assert!(coins.values(1060, 60).is_empty());
+        // Hardly anybody trades this one.
+        coins.put("Ritual", List::read(LIST.as_bytes(), 1000).unwrap());
+        assert!(!coins.values(1059, 60).contains_key("omen-of-bartering"));
     }
 
     #[test]

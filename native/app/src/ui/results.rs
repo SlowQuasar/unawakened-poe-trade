@@ -2,9 +2,10 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, pos2, vec2};
-use trade::{CoinPrice, Listing, Offer, Status};
+use trade::{CoinPrice, Listing, Offer, Price, Status};
 use crate::filters::{Filters, Market, Property, PropertyRow, currencies, times};
 use crate::font::bold;
+use crate::quotes::Values;
 use crate::{login, platform, quotes};
 use crate::settings::{self, t};
 use crate::worker::{Search, View};
@@ -27,15 +28,32 @@ pub(super) fn grouped(listings: &[Listing]) -> Vec<(&Listing, usize)> {
     groups
 }
 
-/// The cheapest and the middle price stay visible while the list scrolls. The site sorts by value,
-/// so the middle row is right even when the currencies differ.
-fn summary(ui: &mut Ui, groups: &[(&Listing, usize)], icons: &Icons) {
+/// The prices from the cheapest on. The site sorts by what it thinks the currencies are worth, which can be
+/// far off for some. Its order has to do if nobody knows better.
+fn by_value<'a>(groups: &[(&'a Listing, usize)], values: &Values) -> Vec<&'a Price> {
+    let mut prices: Vec<_> = groups.iter().filter_map(|(listing, _)| listing.price.as_ref()).collect();
+    if prices.iter().all(|price| values.in_divine(price).is_some()) {
+        prices.sort_by(|a, b| values.in_divine(a).partial_cmp(&values.in_divine(b)).unwrap_or(std::cmp::Ordering::Equal));
+    }
+    prices
+}
+
+/// The cheapest and the middle price stay visible while the list scrolls.
+fn summary(ui: &mut Ui, groups: &[(&Listing, usize)], values: &Values, icons: &Icons) {
     ui.horizontal(|ui| {
         ui.set_min_height(28.0);
-        let prices: Vec<_> = groups.iter().filter_map(|(listing, _)| listing.price.as_ref()).collect();
+        let prices = by_value(groups, values);
+        let price = |ui: &mut Ui, listed: &Price| {
+            price(ui, 18.0, listed.amount, &listed.currency, icons);
+            if let Some((amount, currency)) = values.common_price(listed) {
+                ui.label(muted("=").small());
+                ui.label(RichText::new(rough(amount)).font(bold(14.0)).color(TEXT));
+                coin_icon(ui, currency, 17.0, icons);
+            }
+        };
         if let Some(lowest) = prices.first() {
             ui.label(muted(t("최저", "lowest")).small());
-            price(ui, 18.0, lowest.amount, &lowest.currency, icons);
+            price(ui, lowest);
         }
         if prices.len() >= 3 {
             let middle = prices[(prices.len() - 1) / 2];
@@ -44,20 +62,28 @@ fn summary(ui: &mut Ui, groups: &[(&Listing, usize)], icons: &Icons) {
                 "en" => format!("median of {}", prices.len()),
                 _ => format!("{}개 중간값", prices.len()),
             }).small());
-            price(ui, 18.0, middle.amount, &middle.currency, icons);
+            price(ui, middle);
         }
     });
+}
+
+/// Nobody knows it better than this.
+fn rough(amount: f64) -> String {
+    if amount >= 20.0 { format!("{amount:.0}") } else if amount >= 1.0 { short((amount * 10.0).round() / 10.0) } else { short((amount * 100.0).round() / 100.0) }
 }
 
 /// The columns that a list of results needs.
 #[derive(Clone, Copy)]
 struct Columns {
+    /// What prices in less common currencies come to.
+    value: bool,
     stock: bool,
     level: bool,
     seller: bool,
 }
 
 const PRICE_WIDTH: f32 = 142.0;
+const VALUE_WIDTH: f32 = 72.0;
 const STOCK_WIDTH: f32 = 48.0;
 const LEVEL_WIDTH: f32 = 80.0;
 const AGE_WIDTH: f32 = 92.0;
@@ -67,6 +93,9 @@ fn table_head(ui: &mut Ui, columns: Columns) {
         ui.add_space(6.0);
         let mut head = |width, text: &str| cell(ui, width, left, |ui| _ = ui.label(muted(text).small()));
         head(PRICE_WIDTH, t("가격", "Price"));
+        if columns.value {
+            head(VALUE_WIDTH, t("환산", "About"));
+        }
         if columns.stock {
             head(STOCK_WIDTH, t("재고", "Stock"));
         }
@@ -466,18 +495,22 @@ fn found_things(ui: &mut Ui, view: &mut View, icons: &Icons) -> bool {
         }
         Search::Done { listings, .. } => {
             let groups = grouped(listings);
-            summary(ui, &groups, icons);
+            summary(ui, &groups, &view.values, icons);
             let by_level = |row: &PropertyRow| row.property == Property::ItemLevel;
+            let (level, seller) = (view.filters.as_ref().is_some_and(|filters| filters.properties.iter().any(by_level)), settings::with(|settings| settings.show_seller));
+            let odd = |(listing, _): &(&Listing, usize)| listing.price.as_ref().is_some_and(|price| view.values.common_price(price).is_some());
             let columns = Columns {
+                // There is no room for all of them.
+                value: !(level && seller) && groups.iter().any(odd),
                 stock: listings.iter().any(|listing| listing.stack > 1),
-                level: view.filters.as_ref().is_some_and(|filters| filters.properties.iter().any(by_level)),
-                seller: settings::with(|settings| settings.show_seller),
+                level,
+                seller,
             };
             table_head(ui, columns);
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs() as i64);
             scroll(ui, |ui| {
                 for (index, (listing, count)) in groups.into_iter().enumerate() {
-                    listing_row(ui, index, listing, count, columns, icons, now);
+                    listing_row(ui, index, listing, count, columns, &view.values, icons, now);
                 }
             });
         }
@@ -511,12 +544,14 @@ fn offer_row(ui: &mut Ui, index: usize, offer: &Offer, icons: &Icons) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn listing_row(
     ui: &mut Ui,
     index: usize,
     listing: &Listing,
     count: usize,
     columns: Columns,
+    values: &Values,
     icons: &Icons,
     now: i64,
 ) {
@@ -535,6 +570,15 @@ fn listing_row(
                 ui.label(RichText::new(t("즉시", "buy")).small().color(INSTANT));
             }
         });
+        if columns.value {
+            cell(ui, VALUE_WIDTH, left, |ui| {
+                if let Some((amount, currency)) = listing.price.as_ref().and_then(|price| values.common_price(price)) {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(RichText::new(rough(amount)).color(TEXT));
+                    coin_icon(ui, currency, 17.0, icons);
+                }
+            });
+        }
         if columns.stock {
             cell(ui, STOCK_WIDTH, left, |ui| _ = ui.label(listing.stack.to_string()));
         }
@@ -613,6 +657,30 @@ pub(super) fn search_row(ui: &mut Ui, filters: &mut Filters, search: &Search, fi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lowest_price_is_the_cheapest() {
+        let listing = |amount, currency: &str| Listing {
+            price: Some(Price { amount, currency: currency.into() }),
+            account: String::new(),
+            indexed: String::new(),
+            item_level: None,
+            stack: 1,
+            name: None,
+            type_line: None,
+            mods: vec![],
+            online: None,
+            instant_buyout: true,
+        };
+        // In the order of the site.
+        let listings = [listing(3.0, "chance"), listing(41.0, "exalted"), listing(2.0, "chaos"), listing(1.0, "divine")];
+        let groups: Vec<_> = listings.iter().map(|listing| (listing, 1)).collect();
+        let order = |values: &Values| by_value(&groups, values).into_iter().map(|price| price.currency.as_str()).collect::<Vec<_>>();
+        let known = [("divine", 1.0), ("exalted", 1.0 / 333.7), ("chaos", 1.0 / 18.66), ("chance", 0.086)];
+        assert_eq!(order(&Values::of(true, &known)), ["chaos", "exalted", "chance", "divine"]);
+        assert_eq!(order(&Values::of(true, &known[..3])), ["chance", "exalted", "chaos", "divine"]);
+        assert_eq!([0.123456, 1.72, 9.96, 86.1, 1234.5].map(rough), ["0.12", "1.7", "10", "86", "1234"]);
+    }
 
     #[test]
     fn listing_age() {
